@@ -162,7 +162,7 @@ const fmt=(n,d=2)=>Number(n).toFixed(d), pct=p=>fmt(p*100,1)+"%";
 const TYPE={win:"独赢",place:"位置",quinella:"连赢"};
 let session=null; // {roomCode,playerId,token}
 try{session=JSON.parse(localStorage.getItem("hk-racing-session")||"null");}catch(e){}
-let state=null, serverOffset=0, pollTimer=null;
+let state=null, serverOffset=0, pollTimer=null, leaving=false;
 let sel={type:"win",picks:[],stake:20}, betRaceKey=null, animKey=null, animId=null;
 const reduced=matchMedia("(prefers-reduced-motion: reduce)").matches;
 
@@ -212,7 +212,9 @@ $("#btn-rematch").onclick=()=>act("rematch");
 $("#btn-leave").onclick=async()=>{
   const mid=state&&state.phase!=="lobby"&&state.phase!=="final";
   if(!await confirmDlg(mid?"退出房间？本局你的成绩作废，其他人继续比赛。":"退出房间，回到首页？"))return;
+  leaving=true;
   try{await api("/api/rooms/"+session.roomCode+"/leave",{token:session.token});}catch(e){}
+  leaving=false;
   session=null;localStorage.removeItem("hk-racing-session");state=null;animKey=null;render();
   showErr("已退出房间，可以创建或加入新房间");
 };
@@ -233,7 +235,7 @@ async function poll(){
     const d=await api("/api/rooms/"+session.roomCode+"/state?token="+encodeURIComponent(session.token));
     applyState(d.state);
   }catch(e){
-    if(/找不到这个房间|身份已失效/.test(e.message)){
+    if(!leaving&&/找不到这个房间|身份已失效/.test(e.message)){
       session=null;localStorage.removeItem("hk-racing-session");state=null;render();
       showErr(e.message+"，请重新创建或加入房间");
     }
