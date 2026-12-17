@@ -41,6 +41,9 @@ canvas{width:100%;height:auto;display:block;border-radius:14px;background:#0a2e1
 .err{background:#4a1620;border:1px solid #8a2b3d;border-radius:12px;padding:11px 14px;margin:12px 0}
 @media(max-width:560px){h1{font-size:23px}.horses{grid-template-columns:1fr 1fr}.horse{padding:9px}.hname{font-size:15px}.roomcode{font-size:42px}}
 @media(max-width:380px){.horses{grid-template-columns:1fr}}
+[hidden]{display:none!important}
+.modal{position:fixed;inset:0;background:rgba(3,10,20,.72);display:flex;align-items:center;justify-content:center;z-index:50;padding:20px}
+.modal .box{background:var(--card,#10263f);border:1px solid var(--line);border-radius:16px;padding:22px;max-width:360px;width:100%}
 </style>
 </head>
 <body>
@@ -142,6 +145,15 @@ canvas{width:100%;height:auto;display:block;border-radius:14px;background:#0a2e1
   <p class="warn">理性博彩提醒：虚构模拟、虚拟金币；真实投注请量力而为，未满 18 岁不得投注。</p>
 </section>
 </div>
+<div id="modal" class="modal" hidden role="alertdialog" aria-modal="true">
+  <div class="box">
+    <p class="big" id="modal-msg" style="margin-top:0"></p>
+    <div class="row" style="justify-content:flex-end">
+      <button id="modal-cancel">取消</button>
+      <button class="primary" id="modal-ok">确认</button>
+    </div>
+  </div>
+</div>
 <script>
 "use strict";
 const $=s=>document.querySelector(s);
@@ -155,6 +167,14 @@ let sel={type:"win",picks:[],stake:20}, betRaceKey=null, animKey=null, animId=nu
 const reduced=matchMedia("(prefers-reduced-motion: reduce)").matches;
 
 function showErr(msg){const e=$("#err");e.textContent=msg;e.hidden=!msg;if(msg)setTimeout(()=>e.hidden=true,6000);}
+function confirmDlg(msg){
+  return new Promise(resolve=>{
+    $("#modal-msg").textContent=msg;$("#modal").hidden=false;
+    const done=v=>{$("#modal").hidden=true;$("#modal-ok").onclick=null;$("#modal-cancel").onclick=null;resolve(v);};
+    $("#modal-ok").onclick=()=>done(true);
+    $("#modal-cancel").onclick=()=>done(false);
+  });
+}
 async function api(path,body){
   const r=await fetch(path,body?{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(body)}:{});
   const data=await r.json().catch(()=>({}));
@@ -191,13 +211,13 @@ $("#btn-next").onclick=()=>act("next");
 $("#btn-rematch").onclick=()=>act("rematch");
 $("#btn-leave").onclick=async()=>{
   const mid=state&&state.phase!=="lobby"&&state.phase!=="final";
-  if(!confirm(mid?"退出房间？本局你的成绩作废，其他人继续比赛。":"退出房间，回到首页？"))return;
+  if(!await confirmDlg(mid?"退出房间？本局你的成绩作废，其他人继续比赛。":"退出房间，回到首页？"))return;
   try{await api("/api/rooms/"+session.roomCode+"/leave",{token:session.token});}catch(e){}
   session=null;localStorage.removeItem("hk-racing-session");state=null;animKey=null;render();
   showErr("已退出房间，可以创建或加入新房间");
 };
-$("#btn-end").onclick=()=>{
-  if(confirm("结束本局？所有人回到房间大厅，金币重置为 1000。"))act("end");
+$("#btn-end").onclick=async()=>{
+  if(await confirmDlg("结束本局？所有人回到房间大厅，金币重置为 1000。"))act("end");
 };
 async function act(action){
   try{const d=await api("/api/rooms/"+session.roomCode+"/"+action,{token:session.token});applyState(d.state);}
