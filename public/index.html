@@ -52,6 +52,8 @@ canvas{width:100%;height:auto;display:block;border-radius:14px;background:#0a2e1
     <span class="chip">我 <b id="hud-me">–</b></span>
     <span class="chip">金币 <b id="hud-bank">1000</b></span>
     <span class="chip">场次 <b id="hud-race">–/5</b></span>
+    <button id="btn-end" data-testid="end" hidden>结束本局</button>
+    <button id="btn-leave" data-testid="leave">退出房间</button>
   </div>
 </header>
 <div id="err" class="err" hidden></div>
@@ -187,6 +189,16 @@ $("#btn-copy").onclick=async()=>{
 $("#btn-start").onclick=()=>act("start");
 $("#btn-next").onclick=()=>act("next");
 $("#btn-rematch").onclick=()=>act("rematch");
+$("#btn-leave").onclick=async()=>{
+  const mid=state&&state.phase!=="lobby"&&state.phase!=="final";
+  if(!confirm(mid?"退出房间？本局你的成绩作废，其他人继续比赛。":"退出房间，回到首页？"))return;
+  try{await api("/api/rooms/"+session.roomCode+"/leave",{token:session.token});}catch(e){}
+  session=null;localStorage.removeItem("hk-racing-session");state=null;animKey=null;render();
+  showErr("已退出房间，可以创建或加入新房间");
+};
+$("#btn-end").onclick=()=>{
+  if(confirm("结束本局？所有人回到房间大厅，金币重置为 1000。"))act("end");
+};
 async function act(action){
   try{const d=await api("/api/rooms/"+session.roomCode+"/"+action,{token:session.token});applyState(d.state);}
   catch(e){showErr(e.message);}
@@ -239,6 +251,7 @@ function render(){
   $("#hud-me").textContent=state.you.nickname;
   $("#hud-bank").textContent=state.you.balance;
   $("#hud-race").textContent=(state.phase==="lobby"?"–":Math.min(state.raceIdx+1,5))+"/5";
+  $("#btn-end").hidden=!(state.you.isHost&&state.phase!=="lobby");
   if(state.phase==="lobby")renderLobby();
   if(state.phase==="betting")renderBet();
   if(state.phase==="racing")renderRace();

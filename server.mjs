@@ -273,6 +273,27 @@ function publicState(room,me){
   };
 }
 
+
+function leaveRoom(room,player){
+  room.players=room.players.filter(p=>p.id!==player.id);
+  delete room.bets[player.id];
+  delete room.prevRanks[player.id];
+  if(!room.players.length){clearTimer(room);rooms.delete(room.code);return;}
+  if(player.isHost){
+    room.players.sort((a,b)=>a.joinedAt-b.joinedAt);
+    room.players.forEach((p,i)=>p.isHost=i===0);
+  }
+  touch(room);
+}
+function endMatch(room){
+  clearTimer(room);
+  room.phase="lobby";room.raceIdx=0;room.races=null;room.seed=null;
+  room.bets={};room.order=null;room.settlement=null;room.history=[];room.prevRanks={};
+  room.deadline=null;
+  room.players.forEach(p=>{p.balance=START_BALANCE;p.decisionScores=[];});
+  touch(room);
+}
+
 // ---------- HTTP ----------
 const clientHtml=await readFile(path.join(__dirname,"public","index.html"),"utf8").catch(()=>null);
 function sendJson(res,status,obj){
@@ -339,12 +360,16 @@ const server=http.createServer(async(req,res)=>{
         const me=authPlayer(room,url.searchParams.get("token"));
         return sendJson(res,200,{state:publicState(room,me)});
       }
-      if(req.method==="POST"&&["start","bet","next","rematch"].includes(action)){
+      if(req.method==="POST"&&["start","bet","next","rematch","leave","end"].includes(action)){
         const body=await readJson(req);
         const me=authPlayer(room,body.token);
         if(action==="bet"){
           placeBet(room,me,body);
           return sendJson(res,200,{state:publicState(room,me)});
+        }
+        if(action==="leave"){
+          leaveRoom(room,me);
+          return sendJson(res,200,{left:true});
         }
         if(!me.isHost)throw httpErr(403,"只有房主可以这样做");
         if(action==="start"){
@@ -353,6 +378,9 @@ const server=http.createServer(async(req,res)=>{
         }else if(action==="next"){
           if(room.phase!=="settlement")throw httpErr(409,"现在还不能进入下一场");
           clearTimer(room);advance(room);
+        }else if(action==="end"){
+          if(room.phase==="lobby")throw httpErr(409,"比赛还没开始");
+          endMatch(room);
         }else if(action==="rematch"){
           if(room.phase!=="final"&&room.phase!=="lobby")throw httpErr(409,"比赛还没结束");
           clearTimer(room);startMatch(room);
