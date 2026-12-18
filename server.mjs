@@ -296,6 +296,7 @@ function endMatch(room){
 
 // ---------- HTTP ----------
 const clientHtml=await readFile(path.join(__dirname,"public","index.html"),"utf8").catch(()=>null);
+const soloHtml=await readFile(path.join(__dirname,"public","solo.html"),"utf8").catch(()=>null);
 function sendJson(res,status,obj){
   const body=JSON.stringify(obj);
   res.writeHead(status,{"content-type":"application/json; charset=utf-8",
@@ -336,6 +337,11 @@ const server=http.createServer(async(req,res)=>{
       if(!clientHtml)throw httpErr(500,"客户端文件缺失");
       res.writeHead(200,{"content-type":"text/html; charset=utf-8","cache-control":"no-store"});
       return res.end(clientHtml);
+    }
+    if(req.method==="GET"&&(url.pathname==="/solo"||url.pathname==="/solo.html")){
+      if(!soloHtml)throw httpErr(500,"单人版文件缺失");
+      res.writeHead(200,{"content-type":"text/html; charset=utf-8","cache-control":"no-store"});
+      return res.end(soloHtml);
     }
     if(req.method==="GET"&&url.pathname==="/health")return sendJson(res,200,{ok:true,rooms:rooms.size});
     if(parts[0]!=="api")throw httpErr(404,"找不到这个页面");

@@ -1,0 +1,466 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>沙田赛日 · 香港赛马知识游戏</title>
+<style>
+:root{--bg:#071426;--panel:#0e2138;--panel2:#122a47;--ink:#f2f6fb;--muted:#a9bdd2;--gold:#f5c451;--green:#2fae5f;--turf:#177245;--red:#ff6b6b;--line:#274767;--radius:16px}
+*{box-sizing:border-box}body{margin:0;font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;background:radial-gradient(1000px 500px at 50% -10%,#1d4e79,var(--bg));color:var(--ink)}
+.wrap{max-width:980px;margin:0 auto;padding:16px 14px 48px}
+header{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}
+h1{font-size:28px;margin:6px 0}.sub{color:var(--muted);margin:0 0 8px}
+.hud{display:flex;gap:8px;flex-wrap:wrap}.chip{background:var(--panel);border:1px solid var(--line);border-radius:999px;padding:7px 12px;font-size:14px}.chip b{color:var(--gold)}
+.card{background:linear-gradient(180deg,var(--panel2),var(--panel));border:1px solid var(--line);border-radius:var(--radius);padding:18px;margin:14px 0;box-shadow:0 10px 30px rgba(0,0,0,.35)}
+button{font:inherit;cursor:pointer;border-radius:12px;border:1px solid var(--line);background:#18365c;color:var(--ink);padding:10px 16px}
+button:hover{filter:brightness(1.15)}button:disabled{opacity:.45;cursor:not-allowed}
+.primary{background:var(--gold);color:#231a00;border-color:#ffe08a;font-weight:700}
+.seg{display:flex;gap:8px;flex-wrap:wrap;margin:10px 0}.seg button[aria-pressed="true"]{background:var(--gold);color:#231a00;font-weight:700}
+.horses{display:grid;grid-template-columns:repeat(auto-fill,minmax(215px,1fr));gap:10px;margin:12px 0}
+.horse{text-align:left;padding:12px;border-radius:14px;background:#0b1d33;line-height:1.45}
+.horse[aria-pressed="true"]{outline:3px solid var(--gold);background:#17365e}
+.silk{display:inline-block;width:22px;height:22px;border-radius:6px;vertical-align:-5px;margin-right:7px;border:2px solid rgba(255,255,255,.75)}
+.hname{font-weight:800;font-size:17px}.meta{color:var(--muted);font-size:13px}
+.tag{display:inline-block;background:#1c3d63;border-radius:999px;padding:1px 8px;margin:2px 2px 0 0;font-size:12px;color:#cfe2f5}
+.tag.good{background:#14532d}.tag.bad{background:#5b2333}
+.odds{color:var(--gold);font-weight:800}
+table{width:100%;border-collapse:collapse}td,th{padding:8px;border-bottom:1px solid var(--line);text-align:left}
+canvas{width:100%;height:auto;display:block;border-radius:14px;background:#0a2e1f}
+.lesson{background:#0b2a1c;border:1px solid #1f6b43;border-radius:12px;padding:12px 14px;margin:12px 0;line-height:1.65}
+.warn{background:#2a2107;border:1px solid #8a6d1f;border-radius:12px;padding:12px 14px;line-height:1.65}
+.big{font-size:22px;font-weight:800}.muted{color:var(--muted)} .pos{color:#5ee38d}.neg{color:#ff8a8a}
+.progress{height:10px;background:#0b1d33;border-radius:999px;overflow:hidden}.progress>i{display:block;height:100%;background:linear-gradient(90deg,var(--green),var(--gold));width:0}
+.row{display:flex;gap:10px;flex-wrap:wrap;align-items:center;justify-content:space-between}
+.kbd{font-size:13px;color:var(--muted)}
+@media(max-width:560px){h1{font-size:23px}.horses{grid-template-columns:1fr 1fr}.horse{padding:9px}.hname{font-size:15px}}
+@media(max-width:380px){.horses{grid-template-columns:1fr}}
+</style>
+</head>
+<body>
+<div class="wrap">
+<header>
+  <div><h1>🏇 沙田赛日</h1><p class="sub">香港赛马知识游戏 · 虚构马匹 · 虚拟金币 · 不是投注建议</p></div>
+  <div class="hud" aria-live="polite">
+    <span class="chip">金币 <b id="hud-bank">1000</b></span>
+    <span class="chip">场次 <b id="hud-race">–/5</b></span>
+    <span class="chip">决策 <b id="hud-decisions">0</b></span>
+    <button id="btn-sound" aria-pressed="false" title="声音开关">🔇 声音</button>
+  </div>
+</header>
+<div class="progress" aria-hidden="true"><i id="prog"></i></div>
+
+<section id="screen-intro" class="card">
+  <p class="big">第一次入马场，过完一个赛日。</p>
+  <p>你有 <b>1000 虚拟金币</b>，要跑完 <b>5 场</b>虚构赛事。每场先读排位表——近绩、评分、负磅、档位、路程与场地适性——再选玩法、马匹和注码。目标不只是赢钱：<b>资金守得住、决策有价值</b>，才算真正看懂赔率。</p>
+  <div class="lesson">
+    <b>先懂三件事</b><br>
+    ① <b>独赢</b>选中第一名；<b>位置</b>入前三（每场 8 匹）；<b>连赢</b>选中第一、二名，次序不限。<br>
+    ② 香港赔率<b>含本金</b>：赔率 4.0，投 100 中了连本收回 400。隐含胜率 ≈ 1 ÷ 赔率 = 25%。<br>
+    ③ 本地彩池是同注分彩：独赢/位置/连赢的彩金约占彩池 <b>82.5%</b>，其余约 17.5% 被扣除（以马会公布为准）。所以乱买长期期望为负——你要找的是<b>被市场低估</b>的马。
+  </div>
+  <p class="warn">理性博彩提醒：本游戏马匹、赛事与赔率全属虚构模拟，只用虚拟金币，不涉及真实投注，也不提供任何真实赛事贴士。真实赛马投注有风险，未满 18 岁不得投注。</p>
+  <div class="row"><button class="primary" id="btn-start" data-testid="start">开始赛日 →</button><span class="kbd" id="seed-label"></span></div>
+  <p class="lesson" id="challenge-banner" hidden></p>
+</section>
+
+<section id="screen-bet" class="card" hidden>
+  <div class="row"><div><span class="big" id="race-title"></span><div class="muted" id="race-meta"></div></div><span class="chip" id="race-going"></span></div>
+  <div class="lesson" id="race-tip"></div>
+  <p><b>1. 选玩法</b></p>
+  <div class="seg" id="bet-types">
+    <button data-type="win" aria-pressed="true">独赢（第一名）</button>
+    <button data-type="place" aria-pressed="false">位置（前三名）</button>
+    <button data-type="quinella" aria-pressed="false">连赢（头两名，任选两匹）</button>
+  </div>
+  <p><b>2. 选马</b> <span class="muted" id="pick-hint">点一匹马</span></p>
+  <div class="horses" id="horses"></div>
+  <p><b>3. 选注码</b> <span class="muted">（资金管理：单场别押太重，波动会教你做人）</span></p>
+  <div class="seg" id="stakes">
+    <button data-stake="10" aria-pressed="false">10</button>
+    <button data-stake="20" aria-pressed="true">20</button>
+    <button data-stake="50" aria-pressed="false">50</button>
+    <button data-stake="100" aria-pressed="false">100</button>
+  </div>
+  <div class="card" style="margin:12px 0;background:#0b1d33" id="summary" aria-live="polite">先选马。</div>
+  <div class="row"><button class="primary" id="btn-confirm" data-testid="confirm" disabled>确认下注，开跑！</button><span class="kbd">赔率含本金 · 隐含胜率=1/赔率</span></div>
+</section>
+
+<section id="screen-race" class="card" hidden>
+  <div class="row"><span class="big" id="race-live-title"></span><button id="btn-skip" data-testid="skip">跳过动画 ⏩</button></div>
+  <canvas id="track" width="920" height="430" aria-label="赛马动画"></canvas>
+  <p id="commentary" aria-live="polite" class="big" style="font-size:18px">马匹入闸……</p>
+</section>
+
+<section id="screen-result" class="card" hidden>
+  <p class="big" id="result-title"></p>
+  <div id="result-table"></div>
+  <div class="lesson" id="result-lesson"></div>
+  <button class="primary" id="btn-next" data-testid="next">下一场 →</button>
+</section>
+
+<section id="screen-final" class="card" hidden>
+  <p class="big" id="final-title"></p>
+  <div id="final-body"></div>
+  <div class="lesson">
+    <b>带走三句话</b><br>
+    ① 赔率是价格，不是预言：先算隐含胜率，再问自己估的胜率值不值这个价。<br>
+    ② 彩池扣除约 17.5% 意味着：没有价值判断，长期平均每投 100 只回约 82.5。<br>
+    ③ 负磅、档位、场地与路程适性会真实改变胜率；热门被买得太热时，派彩就薄了。
+  </div>
+  <div class="row">
+    <button class="primary" id="btn-again" data-testid="again">再来一个赛日（新种子）</button>
+    <button id="btn-replay-seed">同种子重玩</button>
+    <button id="btn-copy-score">📋 复制成绩去评论区</button><span class="muted" id="copy-score-msg"></span>
+  </div>
+  <p class="warn" style="margin-top:14px">理性博彩提醒：虚构模拟、虚拟金币；真实投注请量力而为，未满 18 岁不得投注。</p>
+</section>
+</div>
+
+<script>
+"use strict";
+const $=s=>document.querySelector(s);
+const TAKEOUT=0.175, RETURN=1-TAKEOUT;
+const params=new URLSearchParams(location.search);
+let seed=parseInt(params.get("seed")||"",10);
+if(!Number.isFinite(seed)) seed=Math.floor(Math.random()*900000)+100000;
+const reduced=matchMedia("(prefers-reduced-motion: reduce)").matches;
+let soundOn=false, audioCtx=null;
+function beep(f,d){ if(!soundOn) return; try{ audioCtx=audioCtx||new (window.AudioContext||window.webkitAudioContext)(); const o=audioCtx.createOscillator(),g=audioCtx.createGain(); o.frequency.value=f; g.gain.value=.06; o.connect(g); g.connect(audioCtx.destination); o.start(); g.gain.exponentialRampToValueAtTime(.001,audioCtx.currentTime+d); o.stop(audioCtx.currentTime+d);}catch(e){} }
+function mulberry32(a){return function(){a|=0;a=a+0x6D2B79F5|0;let t=Math.imul(a^a>>>15,1|a);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296}}
+const NAMES=["疾风少年","海港之星","夜色霓虹","金鞍客","云端漫步","维港晨光","山顶缆车","霓虹骑士","茶餐厅","叮叮车","太平山","星光大道","渔村灯火","自由港","码头号子","海风信使","金紫荆","旺角夜市","天星小轮","昂坪缆车","大澳渔村","浅水湾","赤柱市集","西贡海风","长洲包山","梅窝月色","吐露港","城门河","尖沙咀钟楼","霓虹雨","石澳浪花","南丫岛风","鲤鱼门","油麻地果栏","深水埗","九龙城寨","启德跑道","狮子山下","飞鹅山","大帽山云"];
+const SILKS=[["#e63946","#ffffff"],["#1d6fd1","#ffd166"],["#2fae5f","#ffffff"],["#f5c451","#7b2d8b"],["#ff7b00","#123"],["#9b5de5","#f1fa8c"],["#00b4d8","#ffffff"],["#ef476f","#073b4c"]];
+const RACE_DEFS=[
+ {venue:"沙田",dist:1200,going:"好地",cls:"第四班",tip:"短途 1200 米：内档容易守好位，外档要蚀位入弯。先看档位，再看赔率热不热。"},
+ {venue:"跑马地",dist:1650,going:"好至快地",cls:"第三班",tip:"跑马地急弯夜赛，档位和跑位更关键；好至快地利速度型、前置马。"},
+ {venue:"沙田",dist:1400,going:"好地",cls:"第三班",tip:"让磅赛的逻辑：评分高的马负磅重，是为了拉近差距。负磅太重，热门也要打折。"},
+ {venue:"跑马地",dist:1800,going:"好至黏地",cls:"第二班",tip:"下过雨，场地转黏：黏地适性差的马入直路会散，有黏地证明的马占便宜。"},
+ {venue:"沙田",dist:2000,going:"黏地",cls:"第二班",tip:"尾场长途黏地：路程适性和耐力决定一切，短途快马硬撑 2000 米往往力弱。"},
+];
+const STYLES=["前置","跟前","居中","后上"];
+let state=null;
+
+function makeRaces(seedVal){
+  const rng=mulberry32(seedVal);
+  const names=[...NAMES];
+  for(let i=names.length-1;i>0;i--){const j=Math.floor(rng()*(i+1));[names[i],names[j]]=[names[j],names[i]];}
+  let ni=0;
+  return RACE_DEFS.map((def,ri)=>{
+    const draws=[1,2,3,4,5,6,7,8];
+    for(let i=draws.length-1;i>0;i--){const j=Math.floor(rng()*(i+1));[draws[i],draws[j]]=[draws[j],draws[i]];}
+    const base=52+ri*4;
+    let horses=Array.from({length:8},(_,i)=>{
+      const rating=Math.round(base+rng()*13);
+      const formArr=Array.from({length:4},()=>Math.max(1,Math.min(10,Math.round(11-(rating-base)/2+(rng()*6-3)))));
+      const formBonus=formArr.reduce((s,p)=>s+(6-p),0)/4*0.4;
+      return {no:i+1,name:names[ni++],silk:SILKS[i],rating,form:formArr.join("-"),formBonus,
+        weight:Math.round(113+(rating-50)*0.55+rng()*4),draw:draws[i],
+        distSuit:Math.round(rng()*4-2),goingSuit:Math.round(rng()*4-2),
+        style:STYLES[Math.floor(rng()*4)]};
+    });
+    const front=horses.filter(h=>h.style==="前置").length;
+    horses.forEach(h=>{
+      const drawPen=(h.draw-1)*(def.venue==="跑马地"?0.42:0.24)*(def.dist<=1400?1.25:0.7);
+      const pace=front>=3?(h.style==="后上"?1.2:h.style==="前置"?-0.8:0):0;
+      h.score=h.rating+h.formBonus+h.distSuit*1.6+h.goingSuit*1.5-(h.weight-123)*0.45-drawPen+pace;
+      h.factors={drawPen,pace};
+    });
+    const mx=Math.max(...horses.map(h=>h.score));
+    let tot=0; horses.forEach(h=>{h.trueP=Math.exp((h.score-mx)/8.5);tot+=h.trueP;});
+    horses.forEach(h=>h.trueP/=tot);
+    // Monte Carlo place/quinella true probs (Plackett-Luce)
+    const mc=mulberry32(seedVal*7+ri*131+17);
+    horses.forEach(h=>{h.placeP=0;h.qP={};});
+    const TRIALS=2500;
+    for(let t=0;t<TRIALS;t++){
+      const order=sampleOrder(horses,mc);
+      order.slice(0,3).forEach(h=>h.placeP++);
+      const a=order[0].no,b=order[1].no;
+      horses[a-1].qP[b]=(horses[a-1].qP[b]||0)+1;
+      horses[b-1].qP[a]=(horses[b-1].qP[a]||0)+1;
+    }
+    horses.forEach(h=>{h.placeP/=TRIALS;for(const k in h.qP)h.qP[k]/=TRIALS;});
+    // Market: favourite overbet + noise -> value & traps
+    let mtot=0,ptot=0;
+    horses.forEach(h=>{
+      h.marketRaw=Math.pow(h.trueP,1.18)*Math.exp((rng()*2-1)*0.30); mtot+=h.marketRaw;
+      h.placeRaw=Math.pow(h.placeP,1.15)*Math.exp((rng()*2-1)*0.30); ptot+=h.placeRaw;
+    });
+    horses.forEach(h=>{
+      h.marketShare=0.78*(h.marketRaw/mtot)+0.22/8; // blend toward uniform: no absurd longshot prices
+      h.winOdds=Math.max(1.05,RETURN/h.marketShare);
+      h.placeShare=0.85*(h.placeRaw/ptot)+0.15/8;
+      // market implied place prob = 3*placeShare (sums to 3 across 8 horses); odds = RETURN/implied
+      h.placeOdds=Math.max(1.05,Math.min(h.winOdds,RETURN/(3*h.placeShare)));
+    });
+    // quinella market shares
+    let qtot=0; const qRaw={};
+    for(let i=0;i<8;i++)for(let j=i+1;j<8;j++){
+      const p=horses[i].qP[horses[j].no]||0.001;
+      qRaw[i+"-"+j]=Math.pow(p,1.15)*Math.exp((rng()*2-1)*0.28); qtot+=qRaw[i+"-"+j];
+    }
+    const qOdds={};
+    for(const k in qRaw) qOdds[k]=Math.max(1.05,RETURN/(0.8*(qRaw[k]/qtot)+0.2/28));
+    return {...def,index:ri,horses,qOdds};
+  });
+}
+function sampleOrder(horses,rng){
+  const pool=[...horses],order=[];
+  while(pool.length){
+    let tot=pool.reduce((s,h)=>s+h.trueP,0),r=rng()*tot,pick=pool[pool.length-1];
+    for(const h of pool){r-=h.trueP;if(r<=0){pick=h;break;}}
+    order.push(pick);pool.splice(pool.indexOf(pick),1);
+  }
+  return order;
+}
+function betProbOdds(race,type,picks){
+  if(type==="win"){const h=picks[0];return{p:h.trueP,odds:h.winOdds};}
+  if(type==="place"){const h=picks[0];return{p:h.placeP,odds:h.placeOdds};}
+  const [a,b]=picks;const key=[Math.min(a.no,b.no)-1,Math.max(a.no,b.no)-1].join("-");
+  return{p:a.qP[b.no]||0,odds:race.qOdds[key]};
+}
+function fmt(n,d=1){return Number(n).toFixed(d)}
+function pct(p){return fmt(p*100,1)+"%"}
+
+function newGame(seedVal){
+  state={seed:seedVal,races:makeRaces(seedVal),raceIdx:0,bank:1000,decisions:0,type:"win",picks:[],stake:20,history:[],decisionScores:[]};
+  $("#seed-label").textContent="种子 seed="+seedVal+"（网址加 ?seed="+seedVal+" 可复现）";
+  show("intro");updateHud();
+}
+function show(name){
+  for(const s of["intro","bet","race","result","final"]) $("#screen-"+s).hidden=s!==name;
+  $("#prog").style.width=(state?state.raceIdx/5*100:0)+"%";
+}
+function updateHud(){
+  $("#hud-bank").textContent=Math.round(state.bank);
+  $("#hud-race").textContent=Math.min(state.raceIdx+1,5)+"/5";
+  $("#hud-decisions").textContent=state.decisions;
+  $("#prog").style.width=(state.raceIdx/5*100)+"%";
+}
+function tags(h,race){
+  const t=[];
+  if(h.weight<=118)t.push('<span class="tag good">负磅轻 '+h.weight+'磅</span>');
+  else if(h.weight>=130)t.push('<span class="tag bad">负磅重 '+h.weight+'磅</span>');
+  else t.push('<span class="tag">负 '+h.weight+'磅</span>');
+  if(h.draw<=2)t.push('<span class="tag good">内档 '+h.draw+'</span>');
+  else if(h.draw>=7)t.push('<span class="tag bad">外档 '+h.draw+'</span>');
+  else t.push('<span class="tag">档位 '+h.draw+'</span>');
+  if(h.distSuit>=1)t.push('<span class="tag good">适路程</span>'); else if(h.distSuit<=-1)t.push('<span class="tag bad">路程存疑</span>');
+  if(h.goingSuit>=1)t.push('<span class="tag good">适'+race.going+'</span>'); else if(h.goingSuit<=-1)t.push('<span class="tag bad">怕'+race.going+'</span>');
+  t.push('<span class="tag">'+h.style+'</span>');
+  return t.join("");
+}
+function renderBet(){
+  const race=state.races[state.raceIdx];
+  state.type="win";state.picks=[];state.stake=20;
+  document.querySelectorAll("#bet-types button").forEach(b=>b.setAttribute("aria-pressed",b.dataset.type==="win"));
+  document.querySelectorAll("#stakes button").forEach(b=>b.setAttribute("aria-pressed",b.dataset.stake==="20"));
+  $("#race-title").textContent="第 "+(state.raceIdx+1)+" 场 · "+race.venue+" "+race.dist+"米";
+  $("#race-meta").textContent=race.cls+" · 8 匹虚构马 · 赔率含本金";
+  $("#race-going").textContent="场地："+race.going;
+  $("#race-tip").innerHTML="💡 "+race.tip;
+  const box=$("#horses");box.innerHTML="";
+  race.horses.forEach(h=>{
+    const btn=document.createElement("button");
+    btn.className="horse";btn.dataset.no=h.no;btn.setAttribute("aria-pressed","false");btn.dataset.testid="horse-"+h.no;
+    btn.innerHTML='<span class="silk" style="background:linear-gradient(135deg,'+h.silk[0]+' 55%,'+h.silk[1]+' 55%)"></span><span class="hname">'+h.no+". "+h.name+'</span><br>'+
+      '<span class="meta">评分 '+h.rating+' · 近绩 '+h.form+'</span><br>'+tags(h,race)+
+      '<br>独赢 <span class="odds">'+fmt(h.winOdds,2)+'</span> <span class="meta">隐含 '+pct(1/h.winOdds)+'</span>'+
+      '<br>位置 <span class="odds">'+fmt(h.placeOdds,2)+'</span> <span class="meta">隐含 '+pct(1/h.placeOdds)+'</span>';
+    btn.onclick=()=>pickHorse(h,btn);
+    box.appendChild(btn);
+  });
+  updateSummary();show("bet");updateHud();
+}
+function pickHorse(h,btn){
+  state.decisions++;
+  const need=state.type==="quinella"?2:1;
+  const idx=state.picks.findIndex(p=>p.no===h.no);
+  if(idx>=0){state.picks.splice(idx,1);btn.setAttribute("aria-pressed","false");}
+  else{
+    if(state.picks.length>=need){
+      const old=state.picks.shift();
+      const ob=document.querySelector('.horse[data-no="'+old.no+'"]');if(ob)ob.setAttribute("aria-pressed","false");
+    }
+    state.picks.push(h);btn.setAttribute("aria-pressed","true");
+  }
+  beep(660,.07);updateSummary();updateHud();
+}
+function updateSummary(){
+  const race=state.races[state.raceIdx];
+  const need=state.type==="quinella"?2:1;
+  $("#pick-hint").textContent=state.type==="quinella"?"点两匹马（已选 "+state.picks.length+"/2）":"点一匹马";
+  const ok=state.picks.length===need&&state.stake<=state.bank;
+  $("#btn-confirm").disabled=!ok;
+  if(state.picks.length!==need){$("#summary").innerHTML="先选"+(need===2?"两匹":"一匹")+"马。想想：这匹的赔率，值不值它真实的胜算？";return;}
+  const {odds}=betProbOdds(race,state.type,state.picks);
+  const typeName={win:"独赢",place:"位置",quinella:"连赢"}[state.type];
+  $("#summary").innerHTML="你的注：<b>"+typeName+" "+state.picks.map(h=>h.no+"."+h.name).join(" + ")+"</b> · 注码 "+state.stake+
+    " · 赔率 <span class='odds'>"+fmt(odds,2)+"</span> · 隐含胜率 <b>"+pct(1/odds)+"</b> · 中了连本收回 <b>"+Math.round(state.stake*odds)+"</b>（净赚 "+Math.round(state.stake*(odds-1))+"）"+
+    "<br><span class='muted'>自问一句：它真实命中机会，高过 "+pct(1/odds)+" 吗？高过才叫有价值。</span>";
+}
+document.querySelectorAll("#bet-types button").forEach(b=>b.onclick=()=>{
+  state.decisions++;state.type=b.dataset.type;state.picks=[];
+  document.querySelectorAll("#bet-types button").forEach(x=>x.setAttribute("aria-pressed",x===b));
+  document.querySelectorAll(".horse").forEach(x=>x.setAttribute("aria-pressed","false"));
+  updateSummary();updateHud();
+});
+document.querySelectorAll("#stakes button").forEach(b=>b.onclick=()=>{
+  state.decisions++;state.stake=+b.dataset.stake;
+  document.querySelectorAll("#stakes button").forEach(x=>x.setAttribute("aria-pressed",x===b));
+  updateSummary();updateHud();
+});
+$("#btn-sound").onclick=e=>{soundOn=!soundOn;e.currentTarget.setAttribute("aria-pressed",soundOn);e.currentTarget.textContent=soundOn?"🔊 声音":"🔇 声音";beep(880,.08);};
+$("#btn-start").onclick=()=>{state.decisions++;renderBet();};
+
+let anim=null;
+$("#btn-confirm").onclick=()=>{
+  const race=state.races[state.raceIdx];
+  state.decisions++;state.bank-=state.stake;
+  const rng=mulberry32(state.seed*31+state.raceIdx*997+5);
+  const order=sampleOrder(race.horses,rng);
+  state.currentOrder=order;
+  const {p,odds}=betProbOdds(race,state.type,state.picks);
+  state.currentBet={type:state.type,picks:[...state.picks],stake:state.stake,p,odds,ev:p*odds-1,bankBefore:state.bank+state.stake};
+  show("race");updateHud();
+  $("#race-live-title").textContent="第 "+(state.raceIdx+1)+" 场 · "+race.venue+" "+race.dist+"米 · "+race.going;
+  runRace(race,order);
+};
+function runRace(race,order){
+  const cv=$("#track"),ctx=cv.getContext("2d");
+  const finishAt={};order.forEach((h,i)=>finishAt[h.no]=0.86+i*0.022+Math.random()*0.004);
+  const dur=reduced?900:6500;const t0=performance.now();
+  const lines=["闸门打开！","前置马抢出带头，步速不慢。","入弯了，内档马守住好位。","转入直路，彩衣一片冲上来！","最后 200 米，看看谁还有后劲！"];
+  let lineIdx=-1;
+  function frame(now){
+    const t=Math.min(1,(now-t0)/dur);
+    drawTrack(ctx,cv,race,t,finishAt);
+    const li=Math.min(lines.length-1,Math.floor(t*lines.length));
+    if(li!==lineIdx){lineIdx=li;$("#commentary").textContent=lines[li];}
+    if(t<1){anim=requestAnimationFrame(frame);}
+    else{$("#commentary").textContent="冲线！冠军是 "+order[0].no+" 号 "+order[0].name+"！";beep(1046,.25);setTimeout(showResult,reduced?200:900);}
+  }
+  cancelAnimationFrame(anim);anim=requestAnimationFrame(frame);
+  state.skipRace=()=>{cancelAnimationFrame(anim);drawTrack(ctx,cv,race,1,finishAt);showResult();};
+}
+$("#btn-skip").onclick=()=>{if(state.skipRace){const f=state.skipRace;state.skipRace=null;f();}};
+function drawTrack(ctx,cv,race,t,finishAt){
+  const W=cv.width,H=cv.height,laneH=H/8;
+  const sky=ctx.createLinearGradient(0,0,0,H);sky.addColorStop(0,"#0b2a4a");sky.addColorStop(.25,"#14532d");sky.addColorStop(1,"#0e5a34");
+  ctx.fillStyle=sky;ctx.fillRect(0,0,W,H);
+  // floodlights
+  for(const x of[120,W/2,W-120]){const g=ctx.createRadialGradient(x,18,4,x,18,190);g.addColorStop(0,"rgba(255,240,180,.75)");g.addColorStop(1,"rgba(255,240,180,0)");ctx.fillStyle=g;ctx.fillRect(x-190,0,380,220);ctx.fillStyle="#fff7cc";ctx.beginPath();ctx.arc(x,18,7,0,7);ctx.fill();}
+  for(let i=0;i<8;i++){
+    const y=i*laneH;
+    ctx.fillStyle=i%2?"rgba(255,255,255,.045)":"rgba(0,0,0,.07)";ctx.fillRect(0,y,W,laneH);
+    ctx.strokeStyle="rgba(255,255,255,.75)";ctx.lineWidth=2;ctx.beginPath();ctx.moveTo(0,y+laneH-2);ctx.lineTo(W,y+laneH-2);ctx.stroke();
+    ctx.fillStyle="rgba(255,255,255,.85)";ctx.font="bold 15px sans-serif";ctx.fillText(String(i+1),10,y+laneH/2+5);
+  }
+  // finish post
+  ctx.fillStyle="#f5c451";ctx.fillRect(W-72,0,5,H);
+  ctx.save();ctx.translate(W-58,H/2);ctx.rotate(-Math.PI/2);ctx.fillStyle="#fff";ctx.font="bold 15px sans-serif";ctx.textAlign="center";ctx.fillText("终 点 FINISH",0,0);ctx.restore();
+  race.horses.forEach((h,i)=>{
+    const y=i*laneH+laneH/2;
+    const ft=finishAt[h.no];
+    const prog=Math.min(1,t/ft);
+    let ease=prog<.15?prog*prog/.15:prog; // slow break
+    const lead=(h.style==="前置"?0.055:h.style==="后上"?-0.055:h.style==="跟前"?0.025:-0.015)+(((h.no*37)%11)-5)/220;
+    ease=Math.max(0,Math.min(1,ease+lead*4*prog*(1-prog))); // field spreads mid-race, settles to true order
+    const wobble=Math.sin(t*22+h.no*2.7)*3*(1-prog);
+    const x=70+ease*(W-170)+wobble;
+    drawHorse(ctx,x,y,h,t);
+  });
+}
+function drawHorse(ctx,x,y,h,t){
+  const gallop=Math.sin(t*46+h.no*3)*5;
+  ctx.save();ctx.translate(x,y);
+  ctx.strokeStyle="#3a2415";ctx.lineWidth=4;ctx.lineCap="round";
+  for(const [dx,ph] of[[-16,0],[-10,2.4],[14,1.2],[20,3.6]]){
+    ctx.beginPath();ctx.moveTo(dx,6);ctx.lineTo(dx+Math.sin(t*46+ph+h.no)*8,20);ctx.stroke();
+  }
+  ctx.fillStyle="#5b3a22";ctx.beginPath();ctx.ellipse(0,0,26,11,0,0,7);ctx.fill(); // body
+  ctx.beginPath();ctx.moveTo(20,-6);ctx.lineTo(36,-16+gallop*.3);ctx.lineTo(44,-11+gallop*.3);ctx.lineTo(28,3);ctx.closePath();ctx.fill(); // neck/head
+  ctx.strokeStyle="#2c1a0e";ctx.lineWidth=5;ctx.beginPath();ctx.moveTo(-25,-4);ctx.quadraticCurveTo(-36,2,-34,14);ctx.stroke(); // tail
+  ctx.fillStyle=h.silk[1];ctx.fillRect(-9,-8,18,13); // saddle cloth
+  ctx.fillStyle="#111";ctx.font="bold 11px sans-serif";ctx.textAlign="center";ctx.fillText(String(h.no),0,3);
+  ctx.fillStyle=h.silk[0];ctx.beginPath();ctx.ellipse(-1,-16,8,10,-.4,0,7);ctx.fill(); // jockey torso
+  ctx.fillStyle="#f2c49b";ctx.beginPath();ctx.arc(5,-27,5.5,0,7);ctx.fill();
+  ctx.fillStyle=h.silk[0];ctx.beginPath();ctx.arc(5,-29,6,Math.PI,0);ctx.fill(); // cap
+  ctx.restore();
+}
+function showResult(){
+  if(!state.currentBet)return;
+  const race=state.races[state.raceIdx],order=state.currentOrder,bet=state.currentBet;
+  const top=order.slice(0,3).map(h=>h.no);
+  let hit=false;
+  if(bet.type==="win")hit=bet.picks[0].no===order[0].no;
+  if(bet.type==="place")hit=top.includes(bet.picks[0].no);
+  if(bet.type==="quinella")hit=bet.picks.every(h=>order.slice(0,2).some(o=>o.no===h.no));
+  const payout=hit?Math.round(bet.stake*bet.odds):0;
+  state.bank+=payout;
+  const stakeFrac=bet.stake/bet.bankBefore;
+  let score=55+bet.ev*90+(stakeFrac<=0.05?12:stakeFrac<=0.1?6:stakeFrac>0.2?-18:0);
+  score=Math.max(0,Math.min(100,Math.round(score)));
+  state.decisionScores.push(score);
+  state.history.push({race:state.raceIdx+1,bet,payout,hit,score,winner:order[0].name});
+  const typeName={win:"独赢",place:"位置",quinella:"连赢"}[bet.type];
+  $("#result-title").innerHTML=(hit?"🎉 中了！":"没中。")+" 第 "+(state.raceIdx+1)+" 场赛果";
+  $("#result-table").innerHTML="<table><tr><th>名次</th><th>马匹</th><th>独赢赔率</th><th>模型胜率（赛后公开）</th></tr>"+
+    order.slice(0,4).map((h,i)=>"<tr><td>"+(i+1)+"</td><td><span class='silk' style='background:linear-gradient(135deg,"+h.silk[0]+" 55%,"+h.silk[1]+" 55%)'></span>"+h.no+". "+h.name+"</td><td>"+fmt(h.winOdds,2)+"</td><td>"+pct(h.trueP)+"</td></tr>").join("")+"</table>"+
+    "<p>你的注：<b>"+typeName+" "+bet.picks.map(h=>h.no+"."+h.name).join(" + ")+"</b> 注码 "+bet.stake+"，赔率 "+fmt(bet.odds,2)+" → "+
+    (hit?"连本收回 <b class='pos'>"+payout+"</b>（净赚 "+(payout-bet.stake)+"）":"收回 <b class='neg'>0</b>（输 "+bet.stake+"）")+"。金币余额 <b>"+Math.round(state.bank)+"</b>。</p>";
+  const w=order[0];
+  const why=[];
+  if(w.rating>=Math.max(...race.horses.map(h=>h.rating))-3)why.push("评分居前（"+w.rating+"）");
+  if(w.weight<=120)why.push("负磅较轻（"+w.weight+"磅）");
+  if(w.draw<=3)why.push("内档 "+w.draw+" 守到好位");
+  if(w.goingSuit>=1)why.push("适应当日"+race.going);
+  if(w.distSuit>=1)why.push("路程适性好");
+  if(!why.length)why.push("模型胜率本就不低，临场发挥占了上风");
+  const evTxt=bet.ev>=0.03?"这注赛前期望值为正（每投 100 平均约赚 "+fmt(bet.ev*100,0)+"），是价值注——输赢一时，长期这样选才对。":
+    bet.ev<=-0.15?"这注赛前期望值明显为负（每投 100 平均约输 "+fmt(-bet.ev*100,0)+"）：赔率给的隐含胜率 "+pct(1/bet.odds)+" 高过模型胜率 "+pct(bet.p)+"，热门被买太热了。":
+    "这注期望值接近彩池平均水平（每投 100 平均约输 "+fmt(Math.abs(bet.ev*100),0)+"），主要在付那约 17.5% 的扣除。";
+  $("#result-lesson").innerHTML="<b>赛后复盘</b><br>冠军 "+w.no+" 号 "+w.name+" 为什么赢："+why.join("、")+"。<br>"+
+    "你的注：隐含胜率 <b>"+pct(1/bet.odds)+"</b> vs 模型胜率 <b>"+pct(bet.p)+"</b>。"+evTxt+"<br>"+
+    "<span class='muted'>本场决策分 "+score+"/100（看期望值与注码纪律，不看运气）。</span>";
+  $("#btn-next").textContent=state.raceIdx>=4?"看赛日总结 →":"下一场 →";
+  state.currentBet=null;
+  show("result");updateHud();
+}
+$("#btn-next").onclick=()=>{
+  state.decisions++;
+  if(state.raceIdx>=4){showFinal();}
+  else{state.raceIdx++;renderBet();}
+  updateHud();
+};
+function showFinal(){
+  const avg=Math.round(state.decisionScores.reduce((a,b)=>a+b,0)/state.decisionScores.length);
+  const bank=Math.round(state.bank);
+  let title,verdict;
+  if(bank>=1300&&avg>=60){title="🏆 赛日赢家";verdict="钱赢了，决策也不差——你开始用价格的眼光看赔率了。";}
+  else if(bank>=1000){title="🐎 守住本金";verdict="在约 17.5% 扣除的池子里不输钱，已经跑赢大多数乱买的人。";}
+  else if(avg>=60){title="📈 决策对，运气差";verdict="期望值为正的注也会连输，这正是波动。长期看，决策分比单日输赢重要。";}
+  else{title="🎓 交了学费";verdict="多半买了被买太热的热门。下次先算隐含胜率，再决定值不值。";}
+  $("#final-title").textContent=title;
+  $("#final-body").innerHTML="<p class='big'>最终金币 "+bank+"（"+(bank>=1000?"+":"")+(bank-1000)+"）· 决策分 "+avg+"/100 · 共 "+state.decisions+" 次决策</p><p>"+verdict+"</p>"+
+    "<table><tr><th>场</th><th>你的注</th><th>结果</th><th>决策分</th></tr>"+
+    state.history.map(h=>"<tr><td>"+h.race+"</td><td>"+{win:"独赢",place:"位置",quinella:"连赢"}[h.bet.type]+" "+h.bet.picks.map(p=>p.no+"."+p.name).join("+")+" · "+h.bet.stake+"</td><td>"+(h.hit?"中，收回 "+h.payout:"未中")+"</td><td>"+h.score+"</td></tr>").join("")+"</table>";
+  show("final");$("#prog").style.width="100%";
+}
+$("#btn-again").onclick=()=>{seed=Math.floor(Math.random()*900000)+100000;newGame(seed);renderBet();};
+$("#btn-replay-seed").onclick=()=>{newGame(state.seed);renderBet();};
+
+if(params.get("seed")){
+  const b=$("#challenge-banner");b.hidden=false;
+  b.innerHTML="<b>🏁 同种子挑战</b>：你和视频里是同一组 5 场虚构赛事、每人 1000 虚拟金币。打完把最终金币发到视频评论区，看看你排第几。";
+}
+$("#btn-copy-score").onclick=async()=>{
+  const bank=Math.round(state.bank);
+  const text="《沙田赛日》同种子挑战 seed="+state.seed+"：我最终 "+bank+" 金币（"+(bank>=1000?"+":"")+(bank-1000)+"）。你能超过我吗？";
+  try{await navigator.clipboard.writeText(text);$("#copy-score-msg").textContent="已复制，去评论区粘贴吧";}
+  catch(e){$("#copy-score-msg").textContent=text;}
+};
+newGame(seed);
+window.__game={get state(){return state},newGame,renderBet};
+</script>
+</body>
+</html>
