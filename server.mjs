@@ -1,4 +1,4 @@
-// 沙田赛日 · 在线房间多人版 — zero-dependency Node.js server (built-ins only).
+// 沙田赛日 · 在线房间多人版 — Node.js server (built-ins, plus the mongodb driver for account storage).
 // Server-authoritative: rooms, 30s betting window, race result, settlement, ranking.
 import http from "node:http";
 import { readFile } from "node:fs/promises";
@@ -294,9 +294,456 @@ function endMatch(room){
   touch(room);
 }
 
+
+// ---------- account mode: email OTP + persistent balance + leaderboard ----------
+// Storage: MongoDB Atlas when MONGODB_URI is set (db: MONGODB_DB, default shatian).
+// Without MONGODB_URI an in-memory adapter is used for LOCAL TESTING ONLY
+// (data is lost on restart). Production MUST set MONGODB_URI.
+// Mail: Resend API when RESEND_API_KEY is set; otherwise dev mode logs the
+// OTP code to the server console (the code is never returned to clients).
+import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+
+const MONGODB_URI = process.env.MONGODB_URI || "";
+const RESEND_API_KEY = process.env.RESEND_API_KEY || "";
+const MAIL_FROM = process.env.MAIL_FROM || "沙田赛日 <onboarding@resend.dev>";
+const OTP_SECRET = process.env.OTP_SECRET || randomBytes(32).toString("hex");
+if (!process.env.OTP_SECRET) console.warn("[account] OTP_SECRET not set: using a per-process secret (OTP codes die on restart). Set OTP_SECRET in production.");
+const OTP_TTL_MS = 10 * 60 * 1000;
+const OTP_MAX_ATTEMPTS = 5;
+const OTP_RESEND_COOLDOWN_MS = 60 * 1000;
+const OTP_MAX_SENDS_PER_HOUR = 5;
+const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+const BANKRUPT_BELOW = 10; // balance < 10 => bankrupt, reset to START_BALANCE
+const DEV_ENDPOINTS = process.env.ENABLE_DEV_ENDPOINTS === "1" && !MONGODB_URI;
+
+const sha256 = s => createHash("sha256").update(s).digest("hex");
+const otpHash = (email, code) => createHmac("sha256", OTP_SECRET).update(email + ":" + code).digest("hex");
+function safeEq(a, b) {
+  const ba = Buffer.from(String(a)), bb = Buffer.from(String(b));
+  return ba.length === bb.length && timingSafeEqual(ba, bb);
+}
+function cleanEmail(v) {
+  const e = String(v ?? "").trim().toLowerCase();
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e) || e.length > 254) throw httpErr(400, "邮箱格式不对");
+  return e;
+}
+
+// ----- storage adapters (same interface) -----
+function mongoAdapter(uri) {
+  // MongoDB Atlas via the official driver, loaded lazily so guest/multiplayer
+  // mode still runs even if the package is absent. Collections mirror the
+  // original tables; field names (balance/peak/total_races/bankruptcies)
+  // are unchanged so handlers and the leaderboard keep their semantics.
+  const dbName = process.env.MONGODB_DB || "shatian";
+  let cols = null;
+  async function connect() {
+    if (cols) return cols;
+    const { MongoClient } = await import("mongodb");
+    const client = new MongoClient(uri, {
+      appName: "shatian-race-day",
+      serverSelectionTimeoutMS: 10000,
+      maxPoolSize: 5,
+    });
+    await client.connect();
+    const db = client.db(dbName);
+    cols = {
+      users: db.collection("users"),
+      otps: db.collection("otp_codes"),
+      sessions: db.collection("sessions"),
+      races: db.collection("account_races"),
+    };
+    await Promise.all([
+      cols.users.createIndex({ email: 1 }, { unique: true }),
+      cols.users.createIndex({ balance: -1, peak: -1, total_races: 1 }),
+      cols.otps.createIndex({ email: 1 }, { unique: true }),
+      // Clean up stale OTP docs an hour after expiry (keeps the 1h send window intact).
+      cols.otps.createIndex({ expires_at: 1 }, { expireAfterSeconds: 3600 }),
+      cols.sessions.createIndex({ token_hash: 1 }, { unique: true }),
+      cols.sessions.createIndex({ expires_at: 1 }, { expireAfterSeconds: 0 }),
+      // At most one unsettled race per account.
+      cols.races.createIndex({ user_id: 1 },
+        { unique: true, partialFilterExpression: { status: "open" } }),
+      cols.races.createIndex({ user_id: 1, created_at: -1 }),
+    ]);
+    return cols;
+  }
+  const strip = d => { if (!d) return null; const { _id, ...rest } = d; return rest; };
+  const asUser = d => d ? { ...strip(d), id: d._id } : null;
+  return {
+    kind: "mongodb",
+    async init() { await connect(); },
+    async getOtp(email) {
+      const c = await connect();
+      return strip(await c.otps.findOne({ email }));
+    },
+    async putOtp(o) {
+      const c = await connect();
+      await c.otps.updateOne({ email: o.email }, { $set: {
+        email: o.email, code_hash: o.code_hash,
+        expires_at: new Date(o.expires_at), attempts: 0,
+        last_sent_at: new Date(), send_count: o.send_count,
+        window_start: new Date(o.window_start),
+      } }, { upsert: true });
+    },
+    async incOtpAttempts(email) {
+      const c = await connect();
+      await c.otps.updateOne({ email }, { $inc: { attempts: 1 } });
+    },
+    async deleteOtp(email) {
+      const c = await connect();
+      await c.otps.deleteOne({ email });
+    },
+    async getUserByEmail(email) {
+      const c = await connect();
+      return asUser(await c.users.findOne({ email }));
+    },
+    async getUserById(id) {
+      const c = await connect();
+      return asUser(await c.users.findOne({ _id: id }));
+    },
+    async createUser(u) {
+      const c = await connect();
+      try {
+        await c.users.insertOne({ _id: u.id, email: u.email, nickname: u.nickname,
+          balance: START_BALANCE, peak: START_BALANCE, total_races: 0,
+          bankruptcies: 0, created_at: new Date() });
+      } catch (e) {
+        if (e.code !== 11000) throw e; // lost a parallel registration; reuse winner
+      }
+      return this.getUserByEmail(u.email);
+    },
+    async createSession(s) {
+      const c = await connect();
+      await c.sessions.insertOne({ token_hash: s.token_hash, user_id: s.user_id,
+        expires_at: new Date(s.expires_at) });
+    },
+    async getSession(tokenHash) {
+      const c = await connect();
+      return strip(await c.sessions.findOne({ token_hash: tokenHash }));
+    },
+    async deleteSession(tokenHash) {
+      const c = await connect();
+      await c.sessions.deleteOne({ token_hash: tokenHash });
+    },
+    async getOpenRace(userId) {
+      const c = await connect();
+      const r = strip(await c.races.findOne({ user_id: userId, status: "open" }));
+      return r ? { ...r, id: r.race_id } : null;
+    },
+    async createRace(r) {
+      const c = await connect();
+      // Partial unique index throws 11000 if another open race already exists;
+      // the handler catches that and resumes the existing race.
+      await c.races.insertOne({ _id: r.id, race_id: r.id, user_id: r.user_id,
+        seed: r.seed, race_index: r.race_index, race: r.race, status: "open",
+        bet: null, result: null, created_at: new Date(), settled_at: null });
+    },
+    // Atomically claim settlement: only the first caller gets the doc back.
+    async claimSettle(raceId, bet, result) {
+      const c = await connect();
+      const doc = await c.races.findOneAndUpdate(
+        { _id: raceId, status: "open" },
+        { $set: { status: "settled", bet, result, settled_at: new Date() } },
+        { returnDocument: "after" });
+      return Boolean(doc);
+    },
+    async applyRaceOutcome(userId, o) {
+      const c = await connect();
+      const doc = await c.users.findOneAndUpdate({ _id: userId }, {
+        $set: { balance: o.balance },
+        $max: { peak: o.peakCandidate },
+        $inc: { total_races: 1, bankruptcies: o.bankrupt ? 1 : 0 },
+      }, { returnDocument: "after" });
+      return asUser(doc);
+    },
+    async leaderboard(limit) {
+      const c = await connect();
+      const rows = await c.users.find({})
+        .sort({ balance: -1, peak: -1, total_races: 1 }).limit(limit).toArray();
+      return rows.map(asUser);
+    },
+    async devSetBalance(userId, balance) { // dev/test only, never enabled with MONGODB_URI
+      const c = await connect();
+      await c.users.updateOne({ _id: userId }, { $set: { balance } });
+    },
+  };
+}
+
+function memoryAdapter() {
+  const users = new Map(), byEmail = new Map(), otps = new Map(),
+    sessions = new Map(), races = new Map();
+  const clone = o => o ? JSON.parse(JSON.stringify(o)) : o;
+  return {
+    kind: "memory",
+    async init() { console.warn("[account] MONGODB_URI not set: in-memory storage, LOCAL TESTING ONLY. Production must set MONGODB_URI (MongoDB Atlas)."); },
+    async getOtp(email) { return clone(otps.get(email)) || null; },
+    async putOtp(o) { otps.set(o.email, { ...o, last_sent_at: Date.now() }); },
+    async incOtpAttempts(email) { const o = otps.get(email); if (o) o.attempts++; },
+    async deleteOtp(email) { otps.delete(email); },
+    async getUserByEmail(email) { return clone(users.get(byEmail.get(email))) || null; },
+    async getUserById(id) { return clone(users.get(id)) || null; },
+    async createUser(u) {
+      const user = { ...u, balance: START_BALANCE, peak: START_BALANCE, total_races: 0, bankruptcies: 0 };
+      users.set(u.id, user); byEmail.set(u.email, u.id);
+      return clone(user);
+    },
+    async createSession(s) { sessions.set(s.token_hash, { ...s }); },
+    async getSession(tokenHash) { return clone(sessions.get(tokenHash)) || null; },
+    async deleteSession(tokenHash) { sessions.delete(tokenHash); },
+    async getOpenRace(userId) {
+      for (const r of races.values()) if (r.user_id === userId && r.status === "open") return clone(r);
+      return null;
+    },
+    async createRace(r) { races.set(r.id, { ...r, status: "open", bet: null, result: null }); },
+    async claimSettle(raceId, bet, result) {
+      const r = races.get(raceId);
+      if (!r || r.status !== "open") return false;
+      r.status = "settled"; r.bet = bet; r.result = result;
+      return true;
+    },
+    async applyRaceOutcome(userId, o) {
+      const u = users.get(userId);
+      u.balance = o.balance; u.peak = Math.max(u.peak, o.peakCandidate);
+      u.total_races++; if (o.bankrupt) u.bankruptcies++;
+      return clone(u);
+    },
+    async leaderboard(limit) {
+      return [...users.values()].map(clone)
+        .sort((a, b) => b.balance - a.balance || b.peak - a.peak || a.total_races - b.total_races)
+        .slice(0, limit);
+    },
+    async devSetBalance(userId, balance) { const u = users.get(userId); if (u) u.balance = balance; },
+  };
+}
+
+const db = MONGODB_URI ? mongoAdapter(MONGODB_URI) : memoryAdapter();
+let dbReady = null;
+function ensureDb() {
+  if (!dbReady) dbReady = db.init().catch(e => { dbReady = null; throw e; });
+  return dbReady;
+}
+
+// ----- mail -----
+async function sendOtpEmail(email, code) {
+  if (!RESEND_API_KEY) {
+    // Dev mode only: code goes to the server log, never to the client.
+    console.log(`[account][dev-mail] OTP for ${email}: ${code}`);
+    return;
+  }
+  const r = await fetch("https://api.resend.com/emails", {
+    method: "POST",
+    headers: { "content-type": "application/json", authorization: `Bearer ${RESEND_API_KEY}` },
+    body: JSON.stringify({
+      from: MAIL_FROM, to: [email],
+      subject: "《沙田赛日》登录验证码",
+      text: `你的《沙田赛日》登录验证码是 ${code}，10 分钟内有效。\n如非本人操作，请忽略本邮件。\n（虚构模拟游戏，虚拟金币，不涉及真实投注。）`,
+    }),
+  });
+  if (!r.ok) {
+    const d = await r.json().catch(() => ({}));
+    console.error("[account] Resend send failed", r.status, d.message || "");
+    throw httpErr(502, "验证码邮件发送失败，请稍后再试");
+  }
+}
+
+// ----- account helpers -----
+function publicUser(u) {
+  return {
+    id: u.id, email: u.email, nickname: u.nickname,
+    tag: u.id.replace(/-/g, "").slice(-4),
+    balance: Math.round(u.balance), peak: Math.round(u.peak),
+    totalRaces: u.total_races, bankruptcies: u.bankruptcies,
+  };
+}
+function publicAccountRace(row) {
+  const race = typeof row.race === "string" ? JSON.parse(row.race) : row.race;
+  return {
+    raceId: row.id, status: row.status,
+    venue: race.venue, dist: race.dist, going: race.going, cls: race.cls, tip: race.tip,
+    horses: race.horses.map(h => ({
+      no: h.no, name: h.name, silk: h.silk, rating: h.rating, form: h.form,
+      weight: h.weight, draw: h.draw, distSuit: h.distSuit, goingSuit: h.goingSuit,
+      style: h.style, winOdds: h.winOdds, placeOdds: h.placeOdds,
+    })),
+    qOdds: race.qOdds,
+  };
+}
+async function authAccount(req) {
+  const m = /^Bearer\s+(.+)$/.exec(req.headers.authorization || "");
+  if (!m) throw httpErr(401, "请先登录");
+  const sess = await db.getSession(sha256(m[1].trim()));
+  if (!sess || +new Date(sess.expires_at) < Date.now()) throw httpErr(401, "登录已过期，请重新登录");
+  const user = await db.getUserById(sess.user_id);
+  if (!user) throw httpErr(401, "登录已过期，请重新登录");
+  return user;
+}
+
+// ----- account API handler; returns true if the route was handled -----
+async function handleAccountApi(req, res, url, parts) {
+  const route = parts.slice(1).join("/"); // after "api"
+  const isAccountRoute = route.startsWith("auth/") || route.startsWith("account/") ||
+    route === "leaderboard" || route.startsWith("dev/");
+  if (!isAccountRoute) return false;
+  await ensureDb();
+
+  if (req.method === "GET" && route === "leaderboard") {
+    const rows = await db.leaderboard(100);
+    sendJson(res, 200, {
+      leaderboard: rows.map((u, i) => ({
+        rank: i + 1, nickname: u.nickname, tag: u.id.replace(/-/g, "").slice(-4),
+        balance: Math.round(u.balance), peak: Math.round(u.peak),
+        totalRaces: u.total_races, bankruptcies: u.bankruptcies,
+      })),
+    });
+    return true;
+  }
+
+  if (req.method === "POST" && route === "auth/request-otp") {
+    const body = await readJson(req);
+    const email = cleanEmail(body.email);
+    const now = Date.now();
+    const prev = await db.getOtp(email);
+    let sendCount = 1, windowStart = now;
+    if (prev) {
+      const lastSent = +new Date(prev.last_sent_at);
+      if (now - lastSent < OTP_RESEND_COOLDOWN_MS)
+        throw httpErr(429, "验证码发送太频繁，请 1 分钟后再试");
+      if (now - +new Date(prev.window_start) < 3600e3) {
+        if (prev.send_count >= OTP_MAX_SENDS_PER_HOUR)
+          throw httpErr(429, "验证码发送次数已达上限，请 1 小时后再试");
+        sendCount = prev.send_count + 1; windowStart = +new Date(prev.window_start);
+      }
+    }
+    const code = String(randomInt(0, 1000000)).padStart(6, "0");
+    await db.putOtp({ email, code_hash: otpHash(email, code), expires_at: now + OTP_TTL_MS, send_count: sendCount, window_start: windowStart });
+    await sendOtpEmail(email, code);
+    sendJson(res, 200, { ok: true, message: "验证码已发送，请查收邮箱（10 分钟内有效）" });
+    return true;
+  }
+
+  if (req.method === "POST" && route === "auth/verify-otp") {
+    const body = await readJson(req);
+    const email = cleanEmail(body.email);
+    const code = String(body.code ?? "").trim();
+    if (!/^\d{6}$/.test(code)) throw httpErr(400, "验证码是 6 位数字");
+    const row = await db.getOtp(email);
+    if (!row || +new Date(row.expires_at) < Date.now())
+      throw httpErr(400, "验证码已过期，请重新获取");
+    if (row.attempts >= OTP_MAX_ATTEMPTS)
+      throw httpErr(429, "验证码尝试次数过多，请重新获取");
+    if (!safeEq(otpHash(email, code), row.code_hash)) {
+      await db.incOtpAttempts(email);
+      throw httpErr(400, "验证码不正确");
+    }
+    let user = await db.getUserByEmail(email);
+    if (!user) {
+      if (!body.nickname) {
+        sendJson(res, 200, { needNickname: true, message: "新账号，请设置昵称后再次提交" });
+        return true;
+      }
+      user = await db.createUser({ id: randomUUID(), email, nickname: cleanNickname(body.nickname) });
+    }
+    await db.deleteOtp(email);
+    const token = randomBytes(32).toString("base64url");
+    await db.createSession({ token_hash: sha256(token), user_id: user.id, expires_at: Date.now() + SESSION_TTL_MS });
+    sendJson(res, 200, { token, user: publicUser(user) });
+    return true;
+  }
+
+  if (req.method === "POST" && route === "auth/logout") {
+    const m = /^Bearer\s+(.+)$/.exec(req.headers.authorization || "");
+    if (m) await db.deleteSession(sha256(m[1].trim()));
+    sendJson(res, 200, { ok: true });
+    return true;
+  }
+
+  if (req.method === "GET" && route === "account/me") {
+    const user = await authAccount(req);
+    const open = await db.getOpenRace(user.id);
+    sendJson(res, 200, { user: publicUser(user), openRace: open ? publicAccountRace(open) : null });
+    return true;
+  }
+
+  if (req.method === "POST" && route === "account/race/start") {
+    const user = await authAccount(req);
+    await readJson(req).catch(() => ({}));
+    let open = await db.getOpenRace(user.id);
+    if (!open) {
+      const seed = randomInt(100000, 1000000);
+      const raceIndex = randomInt(0, RACE_DEFS.length);
+      const race = makeRaces(seed)[raceIndex];
+      open = { id: randomUUID(), user_id: user.id, seed, race_index: raceIndex, race, status: "open" };
+      try { await db.createRace(open); }
+      catch (e) { open = await db.getOpenRace(user.id); if (!open) throw e; } // lost a race to a parallel start
+    }
+    sendJson(res, 200, { user: publicUser(user), race: publicAccountRace(open) });
+    return true;
+  }
+
+  if (req.method === "POST" && route === "account/race/bet") {
+    const user = await authAccount(req);
+    const body = await readJson(req);
+    const open = await db.getOpenRace(user.id);
+    if (!open || (body.raceId && body.raceId !== open.id))
+      throw httpErr(409, "没有待下注的比赛，请先开始下一场");
+    const type = body.type;
+    if (!["win", "place", "quinella"].includes(type)) throw httpErr(400, "玩法只能是独赢/位置/连赢");
+    const picks = Array.isArray(body.picks) ? body.picks.map(Number) : [];
+    const need = type === "quinella" ? 2 : 1;
+    if (picks.length !== need || picks.some(n => !Number.isInteger(n) || n < 1 || n > 8) || new Set(picks).size !== picks.length)
+      throw httpErr(400, need === 2 ? "连赢要选两匹不同的马" : "请选择一匹马");
+    const stake = Number(body.stake);
+    if (!STAKES.includes(stake)) throw httpErr(400, "注码只能是 10/20/50/100");
+    if (stake > user.balance) throw httpErr(400, "注码超过你的 balance");
+    const race = typeof open.race === "string" ? JSON.parse(open.race) : open.race;
+    const { p, odds } = betProbOdds(race, type, picks);
+    const order = sampleOrder(race.horses, mulberry32(open.seed * 31 + open.race_index * 997 + 5)).map(h => h.no);
+    const top3 = order.slice(0, 3), top2 = order.slice(0, 2);
+    let hit = false;
+    if (type === "win") hit = picks[0] === order[0];
+    if (type === "place") hit = top3.includes(picks[0]);
+    if (type === "quinella") hit = picks.every(n => top2.includes(n));
+    const payout = hit ? Math.round(stake * odds) : 0;
+    const delta = payout - stake;
+    const balanceBefore = Math.round(user.balance);
+    let balanceAfter = balanceBefore + delta;
+    const bankrupt = balanceAfter < BANKRUPT_BELOW;
+    const peakCandidate = balanceAfter;
+    if (bankrupt) balanceAfter = START_BALANCE;
+    const bet = { type, picks, stake, odds };
+    const result = {
+      order, hit, payout, delta, balanceBefore, balanceAfter, bankrupt,
+      review: {
+        winnerNo: order[0], winnerName: race.horses[order[0] - 1].name,
+        modelP: p, impliedP: 1 / odds, ev: p * odds - 1,
+        horses: race.horses.map(h => ({ no: h.no, name: h.name, winOdds: h.winOdds, trueP: h.trueP, impliedP: 1 / h.winOdds })),
+        lesson: "赔率是价格：隐含胜率=1÷赔率。彩池约扣除 17.5%（以马会公布为准），没有价值判断时长期期望为负；找模型胜率高于隐含胜率的马。",
+      },
+    };
+    // One bet per race: only the first settlement claim wins.
+    if (!await db.claimSettle(open.id, bet, result))
+      throw httpErr(409, "这一场已经下注结算过了");
+    const updated = await db.applyRaceOutcome(user.id, { balance: balanceAfter, peakCandidate, bankrupt });
+    sendJson(res, 200, { bet, result, user: publicUser(updated) });
+    return true;
+  }
+
+  // Dev/test only: enabled solely with ENABLE_DEV_ENDPOINTS=1 and no MONGODB_URI.
+  if (DEV_ENDPOINTS && req.method === "POST" && route === "dev/set-balance") {
+    const user = await authAccount(req);
+    const body = await readJson(req);
+    await db.devSetBalance(user.id, Math.round(Number(body.balance)));
+    sendJson(res, 200, { ok: true });
+    return true;
+  }
+
+  throw httpErr(404, "找不到这个接口");
+}
+
 // ---------- HTTP ----------
 const clientHtml=await readFile(path.join(__dirname,"public","index.html"),"utf8").catch(()=>null);
 const soloHtml=await readFile(path.join(__dirname,"public","solo.html"),"utf8").catch(()=>null);
+const accountHtml=await readFile(path.join(__dirname,"public","account.html"),"utf8").catch(()=>null);
 function sendJson(res,status,obj){
   const body=JSON.stringify(obj);
   res.writeHead(status,{"content-type":"application/json; charset=utf-8",
@@ -343,8 +790,14 @@ const server=http.createServer(async(req,res)=>{
       res.writeHead(200,{"content-type":"text/html; charset=utf-8","cache-control":"no-store"});
       return res.end(soloHtml);
     }
+    if(req.method==="GET"&&(url.pathname==="/account"||url.pathname==="/account.html")){
+      if(!accountHtml)throw httpErr(500,"账号版文件缺失");
+      res.writeHead(200,{"content-type":"text/html; charset=utf-8","cache-control":"no-store"});
+      return res.end(accountHtml);
+    }
     if(req.method==="GET"&&url.pathname==="/health")return sendJson(res,200,{ok:true,rooms:rooms.size});
     if(parts[0]!=="api")throw httpErr(404,"找不到这个页面");
+    if(await handleAccountApi(req,res,url,parts))return;
 
     if(req.method==="POST"&&parts.length===2&&parts[1]==="rooms"){
       const body=await readJson(req);

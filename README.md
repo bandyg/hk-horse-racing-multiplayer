@@ -10,7 +10,7 @@
 
 ## 快速开始（本地）
 
-要求 Node.js >= 18，无任何 npm 依赖，无需构建。
+要求 Node.js >= 18。多人/guest 模式零依赖；账号排行榜模式需要官方 `mongodb` 驱动，先 `npm install`。
 
 ```bash
 cd hk-horse-racing-multiplayer
@@ -39,7 +39,7 @@ node server.mjs
 
 1. 把本文件夹推到一个 GitHub 仓库。
 2. Render → New → Blueprint，选这个仓库，它会读 `render.yaml` 自动建服务；
-   或 New → Web Service，Build Command 填 `true`，Start Command 填 `node server.mjs`。
+   或 New → Web Service，Build Command 填 `npm install --omit=dev`，Start Command 填 `node server.mjs`。
 3. 部署完成后用 Render 给的 `https://xxx.onrender.com` 地址开房间。
    注意免费档闲置会休眠，第一次打开要等几十秒唤醒。
 
@@ -73,7 +73,7 @@ npx pm2 start server.mjs --name hk-racing
 
 ## 文件清单
 
-- `server.mjs` — 服务端（Node 内置模块，零依赖，房间/倒计时/结算/排名全在服务器判定）
+- `server.mjs` — 服务端（房间/倒计时/结算/排名全在服务器判定；账号数据存 MongoDB Atlas）
 - `public/index.html` — 手机客户端（单文件，内嵌 CSS/JS）
 - `package.json` — `npm start` 入口
 - `Dockerfile` / `render.yaml` — 部署配置
@@ -83,7 +83,23 @@ npx pm2 start server.mjs --name hk-racing
 ## 已知限制
 
 - 房间状态只存在服务器内存里：**重启服务器会清空所有房间**，进行中的比赛无法恢复。
-- 没有账号系统，昵称+房间码即可加入；知道房间码的人都能进，别把码发到公开场合。
+- 多人房间没有账号系统，昵称+房间码即可加入；知道房间码的人都能进，别把码发到公开场合。
 - 防作弊只做到服务器判定结果与结算、赛前不下发真实胜率；
   比赛动画阶段名次已下发给客户端（动画需要），懂技术的人能提前看到名次，但下注已截止，不影响公平。
 - 房间 2 小时无活动自动过期删除。
+
+## 账号排行榜模式（/account）
+
+邮箱 OTP 登录，初始 1000 虚拟金币，balance 永久保存一直 betting；
+balance < 10 视为破产，自动重置 1000 且破产次数 +1。排行榜按 balance 排名
+（显示历史最高、总场次、破产次数），未登录也能看。Guest/多人模式不受影响，
+每局仍 reset 1000、不进榜。比赛由服务器生成与结算，客户端看不到真实胜率。
+
+生产环境变量：
+
+- `MONGODB_URI`（必填）— MongoDB Atlas 连接串；不设则用内存存储，仅供本地测试，重启丢数据。
+  Atlas Network Access 需放行服务器出口 IP（Render 免费档无固定出口 IP，需放行 `0.0.0.0/0`）。
+- `MONGODB_DB`（可选，默认 `shatian`）
+- `RESEND_API_KEY`（必填）— Resend 发 OTP 邮件；不设则验证码只打服务器日志（本地开发模式）。
+- `MAIL_FROM` — 已验证域名发件人，如 `沙田赛日 <otp@mail.funfin.online>`
+- `OTP_SECRET` — 任意长随机串（不设则每进程随机，重启后未用验证码失效）

@@ -1,1 +1,16 @@
-{"description":"沙田赛日 · 在线房间多人赛马知识游戏（虚构马匹、虚拟金币）","engines":{"node":">=18"},"name":"hk-horse-racing-multiplayer","private":true,"scripts":{"start":"node server.mjs"},"type":"module","version":"1.0.0"}
+{
+  "description": "沙田赛日 · 在线房间多人赛马知识游戏（虚构马匹、虚拟金币）",
+  "engines": {
+    "node": ">=18"
+  },
+  "name": "hk-horse-racing-multiplayer",
+  "private": true,
+  "scripts": {
+    "start": "node server.mjs"
+  },
+  "type": "module",
+  "version": "1.0.0",
+  "dependencies": {
+    "mongodb": "^6.17.0"
+  }
+}

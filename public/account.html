@@ -1,0 +1,291 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>沙田赛日 · 账号排行榜版</title>
+<style>
+:root{--bg:#071426;--panel:#0e2138;--panel2:#122a47;--ink:#f2f6fb;--muted:#a9bdd2;--gold:#f5c451;--green:#2fae5f;--red:#ff6b6b;--line:#274767;--radius:16px}
+*{box-sizing:border-box}body{margin:0;font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;background:radial-gradient(1000px 500px at 50% -10%,#1d4e79,var(--bg));color:var(--ink)}
+.wrap{max-width:980px;margin:0 auto;padding:16px 14px 48px}
+header{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}
+h1{font-size:27px;margin:6px 0}.sub{color:var(--muted);margin:0 0 8px}
+.hud{display:flex;gap:8px;flex-wrap:wrap}.chip{background:var(--panel);border:1px solid var(--line);border-radius:999px;padding:7px 12px;font-size:14px}.chip b{color:var(--gold)}
+.card{background:linear-gradient(180deg,var(--panel2),var(--panel));border:1px solid var(--line);border-radius:var(--radius);padding:18px;margin:14px 0;box-shadow:0 10px 30px rgba(0,0,0,.35)}
+button{font:inherit;cursor:pointer;border-radius:12px;border:1px solid var(--line);background:#18365c;color:var(--ink);padding:11px 16px;min-height:44px}
+button:hover{filter:brightness(1.15)}button:disabled{opacity:.45;cursor:not-allowed}
+.primary{background:var(--gold);color:#231a00;border-color:#ffe08a;font-weight:800}
+input{font:inherit;width:100%;padding:13px;border-radius:12px;border:1px solid var(--line);background:#0b1d33;color:var(--ink);margin:6px 0 12px}
+label{font-weight:700}
+.seg{display:flex;gap:8px;flex-wrap:wrap;margin:10px 0}.seg button[aria-pressed="true"]{background:var(--gold);color:#231a00;font-weight:800}
+.horses{display:grid;grid-template-columns:repeat(auto-fill,minmax(215px,1fr));gap:10px;margin:12px 0}
+.horse{text-align:left;padding:12px;border-radius:14px;background:#0b1d33;line-height:1.45}
+.horse[aria-pressed="true"]{outline:3px solid var(--gold);background:#17365e}
+.silk{display:inline-block;width:22px;height:22px;border-radius:6px;vertical-align:-5px;margin-right:7px;border:2px solid rgba(255,255,255,.75)}
+.hname{font-weight:800;font-size:17px}.meta{color:var(--muted);font-size:13px}
+.tag{display:inline-block;background:#1c3d63;border-radius:999px;padding:1px 8px;margin:2px 2px 0 0;font-size:12px;color:#cfe2f5}
+.tag.good{background:#14532d}.tag.bad{background:#5b2333}
+.odds{color:var(--gold);font-weight:800}
+table{width:100%;border-collapse:collapse}td,th{padding:8px;border-bottom:1px solid var(--line);text-align:left;vertical-align:top}
+.lesson{background:#0b2a1c;border:1px solid #1f6b43;border-radius:12px;padding:12px 14px;margin:12px 0;line-height:1.65}
+.warn{background:#2a2107;border:1px solid #8a6d1f;border-radius:12px;padding:12px 14px;line-height:1.65}
+.big{font-size:22px;font-weight:800}.muted{color:var(--muted)}.pos{color:#5ee38d}.neg{color:#ff8a8a}
+.row{display:flex;gap:10px;flex-wrap:wrap;align-items:center;justify-content:space-between}
+.me{color:var(--gold);font-weight:800}
+.err{background:#4a1620;border:1px solid #8a2b3d;border-radius:12px;padding:11px 14px;margin:12px 0}
+.ok{background:#0b2a1c;border:1px solid #1f6b43;border-radius:12px;padding:11px 14px;margin:12px 0}
+@media(max-width:560px){h1{font-size:23px}.horses{grid-template-columns:1fr 1fr}.horse{padding:9px}.hname{font-size:15px}}
+@media(max-width:380px){.horses{grid-template-columns:1fr}}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<div class="wrap">
+<header>
+  <div><h1>🏇 沙田赛日 · 账号版</h1><p class="sub">邮箱登录 · balance 永久保存 · 输光才重置 · 虚构马匹 · 虚拟金币</p></div>
+  <div class="hud" id="hud" hidden>
+    <span class="chip">我 <b id="hud-me">–</b></span>
+    <span class="chip">balance <b id="hud-bank">1000</b></span>
+    <span class="chip">最高 <b id="hud-peak">1000</b></span>
+    <button id="btn-logout">退出登录</button>
+  </div>
+</header>
+<div id="err" class="err" hidden></div>
+<div id="ok" class="ok" hidden></div>
+
+<section id="screen-login" class="card">
+  <p class="big">登录后，你的 balance 会一直保留。</p>
+  <p>初始 <b>1000 虚拟金币</b>，每场下注从 balance 扣、赢了加回；输到不足 10 算破产，自动重置 1000 并记一次破产。排行榜按 balance 排名。Guest 模式请回<a href="/" style="color:var(--gold)">多人版</a>或<a href="/solo" style="color:var(--gold)">单人版</a>，每局重置、不进榜。</p>
+  <label for="email">邮箱</label>
+  <input id="email" type="email" placeholder="you@example.com" autocomplete="email">
+  <div class="row"><button id="btn-otp">发送验证码</button><span class="muted">6 位码，10 分钟有效</span></div>
+  <div id="otp-box" hidden>
+    <label for="code">验证码</label>
+    <input id="code" inputmode="numeric" maxlength="6" placeholder="6 位数字" autocomplete="one-time-code">
+    <div id="nickname-box" hidden>
+      <label for="nickname">昵称（新账号，1–12 字，榜上显示）</label>
+      <input id="nickname" maxlength="12" placeholder="例如：阿强">
+    </div>
+    <button class="primary" id="btn-login">登录 / 注册</button>
+  </div>
+</section>
+
+<section id="screen-home" class="card" hidden>
+  <p class="big" id="home-title"></p>
+  <p class="muted" id="home-stats"></p>
+  <button class="primary" id="btn-start">开始下一场 →</button>
+</section>
+
+<section id="screen-bet" class="card" hidden>
+  <div class="row"><span class="big" id="race-title"></span><span class="chip" id="race-going"></span></div>
+  <p class="muted" id="race-meta"></p>
+  <div class="lesson" id="race-tip"></div>
+  <p><b>1. 选玩法</b></p>
+  <div class="seg" id="bet-types">
+    <button data-type="win" aria-pressed="true">独赢（第一名）</button>
+    <button data-type="place" aria-pressed="false">位置（前三名）</button>
+    <button data-type="quinella" aria-pressed="false">连赢（头两名）</button>
+  </div>
+  <p><b>2. 选马</b> <span class="muted" id="pick-hint"></span></p>
+  <div class="horses" id="horses"></div>
+  <p><b>3. 选注码</b></p>
+  <div class="seg" id="stakes">
+    <button data-stake="10" aria-pressed="false">10</button>
+    <button data-stake="20" aria-pressed="true">20</button>
+    <button data-stake="50" aria-pressed="false">50</button>
+    <button data-stake="100" aria-pressed="false">100</button>
+  </div>
+  <div class="card" style="margin:12px 0;background:#0b1d33" id="summary" aria-live="polite">先选马。</div>
+  <div class="row"><button class="primary" id="btn-bet" disabled>确认下注（每场只能下注一次）</button></div>
+</section>
+
+<section id="screen-result" class="card" hidden>
+  <p class="big" id="result-title"></p>
+  <div id="result-body"></div>
+  <div class="lesson" id="result-lesson"></div>
+  <button class="primary" id="btn-next">开始下一场 →</button>
+</section>
+
+<section class="card">
+  <div class="row"><p class="big" style="margin:0">🏆 排行榜</p><button id="btn-refresh-board">刷新</button></div>
+  <p class="muted">按 balance 排名 · 只有注册账号进榜</p>
+  <div id="leaderboard"><p class="muted">加载中……</p></div>
+</section>
+
+<p class="warn">理性博彩提醒：马匹、赛事与赔率全属虚构模拟，只用虚拟金币，不涉及真实投注，也不提供真实赛事贴士。未满 18 岁不得参与真实投注。</p>
+</div>
+<script>
+"use strict";
+const $=s=>document.querySelector(s);
+const esc=s=>String(s).replace(/[&<>\"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const fmt=(n,d=2)=>Number(n).toFixed(d), pct=p=>fmt(p*100,1)+"%";
+const TYPE={win:"独赢",place:"位置",quinella:"连赢"};
+let token=localStorage.getItem("hk-account-token")||null;
+let me=null, race=null, lastRaceHorses=[], sel={type:"win",picks:[],stake:20};
+
+function showErr(msg){const e=$("#err");e.textContent=msg;e.hidden=!msg;if(msg)setTimeout(()=>e.hidden=true,6000);}
+function showOk(msg){const e=$("#ok");e.textContent=msg;e.hidden=!msg;if(msg)setTimeout(()=>e.hidden=true,6000);}
+async function api(path,body){
+  const headers={"content-type":"application/json"};
+  if(token)headers.authorization="Bearer "+token;
+  const r=await fetch(path,body?{method:"POST",headers,body:JSON.stringify(body)}:{headers});
+  const d=await r.json().catch(()=>({}));
+  if(!r.ok)throw new Error(d.error||("请求失败（"+r.status+"）"));
+  return d;
+}
+function setUser(u){
+  me=u;
+  $("#hud").hidden=!u;
+  $("#screen-login").hidden=!!u;
+  if(u){
+    $("#hud-me").textContent=u.nickname+"#"+u.tag;
+    $("#hud-bank").textContent=u.balance;
+    $("#hud-peak").textContent=u.peak;
+    $("#home-title").textContent="balance "+u.balance+" 金币";
+    $("#home-stats").textContent="历史最高 "+u.peak+" · 已跑 "+u.totalRaces+" 场 · 破产 "+u.bankruptcies+" 次";
+  }
+  $("#screen-home").hidden=!u||!!race;
+}
+async function loadMe(){
+  if(!token){setUser(null);return;}
+  try{
+    const d=await api("/api/account/me");
+    race=d.openRace; setUser(d.user);
+    if(race)renderBet();
+  }catch(e){token=null;localStorage.removeItem("hk-account-token");setUser(null);}
+}
+async function loadBoard(){
+  try{
+    const d=await api("/api/leaderboard");
+    if(!d.leaderboard.length){$("#leaderboard").innerHTML='<p class="muted">还没有人上榜，注册后你就是第一名。</p>';return;}
+    $("#leaderboard").innerHTML="<table><tr><th>#</th><th>玩家</th><th>balance</th><th>最高</th><th>场次</th><th>破产</th></tr>"+
+      d.leaderboard.map(r=>"<tr"+(me&&r.nickname===me.nickname&&r.tag===me.tag?' class="me"':"")+"><td>"+r.rank+"</td><td>"+esc(r.nickname)+'<span class="muted">#'+r.tag+"</span></td><td><b>"+r.balance+"</b></td><td>"+r.peak+"</td><td>"+r.totalRaces+"</td><td>"+r.bankruptcies+"</td></tr>").join("")+"</table>";
+  }catch(e){$("#leaderboard").innerHTML='<p class="muted">排行榜加载失败</p>';}
+}
+$("#btn-refresh-board").onclick=loadBoard;
+
+$("#btn-otp").onclick=async()=>{
+  try{
+    const email=$("#email").value.trim();
+    const d=await api("/api/auth/request-otp",{email});
+    $("#otp-box").hidden=false; showOk(d.message);
+  }catch(e){showErr(e.message);}
+};
+$("#btn-login").onclick=async()=>{
+  try{
+    const body={email:$("#email").value.trim(),code:$("#code").value.trim()};
+    const nick=$("#nickname").value.trim();
+    if(nick)body.nickname=nick;
+    const d=await api("/api/auth/verify-otp",body);
+    if(d.needNickname){$("#nickname-box").hidden=false;showOk(d.message);return;}
+    token=d.token;localStorage.setItem("hk-account-token",token);
+    race=null;setUser(d.user);showOk("登录成功，balance "+d.user.balance);
+    loadBoard();loadMe();
+  }catch(e){showErr(e.message);}
+};
+$("#btn-logout").onclick=async()=>{
+  try{await api("/api/auth/logout",{});}catch(e){}
+  token=null;localStorage.removeItem("hk-account-token");race=null;
+  $("#screen-bet").hidden=true;$("#screen-result").hidden=true;setUser(null);loadBoard();
+};
+
+async function startRace(){
+  try{
+    const d=await api("/api/account/race/start",{});
+    race=d.race;setUser(d.user);renderBet();
+  }catch(e){showErr(e.message);}
+}
+$("#btn-start").onclick=startRace;
+$("#btn-next").onclick=()=>{$("#screen-result").hidden=true;startRace();};
+
+function tags(h){
+  const t=[];
+  if(h.distSuit>=1)t.push('<span class="tag good">路程适</span>');
+  if(h.distSuit<=-1)t.push('<span class="tag bad">路程不适</span>');
+  if(h.goingSuit>=1)t.push('<span class="tag good">场地适</span>');
+  if(h.goingSuit<=-1)t.push('<span class="tag bad">场地不适</span>');
+  return t.join("");
+}
+function renderBet(){
+  lastRaceHorses=race.horses;
+  $("#screen-home").hidden=true;$("#screen-result").hidden=true;$("#screen-bet").hidden=false;
+  sel={type:"win",picks:[],stake:20};
+  $("#race-title").textContent=race.venue+" "+race.dist+"米";
+  $("#race-going").textContent=race.going;
+  $("#race-meta").textContent=race.cls+" · 8 匹马 · 你的 balance "+me.balance+"（注码不能超过 balance）";
+  $("#race-tip").textContent=race.tip;
+  document.querySelectorAll("#bet-types button").forEach(b=>b.setAttribute("aria-pressed",b.dataset.type==="win"));
+  document.querySelectorAll("#stakes button").forEach(b=>b.setAttribute("aria-pressed",+b.dataset.stake===20));
+  $("#horses").innerHTML=race.horses.map(h=>
+    '<button class="horse" data-no="'+h.no+'" aria-pressed="false">'+
+    '<span class="silk" style="background:linear-gradient(135deg,'+h.silk[0]+" 50%,"+h.silk[1]+' 50%)"></span>'+
+    '<span class="hname">'+h.no+". "+esc(h.name)+"</span><br>"+
+    '<span class="meta">评分 '+h.rating+" · 近绩 "+h.form+" · 负磅 "+h.weight+" · "+h.draw+" 档 · "+h.style+"</span><br>"+tags(h)+"<br>"+
+    '独赢 <span class="odds">'+fmt(h.winOdds)+'</span> · 位置 <span class="odds">'+fmt(h.placeOdds)+"</span></button>").join("");
+  document.querySelectorAll(".horse").forEach(el=>el.onclick=()=>{
+    const no=+el.dataset.no, need=sel.type==="quinella"?2:1;
+    if(sel.picks.includes(no))sel.picks=sel.picks.filter(n=>n!==no);
+    else{sel.picks.push(no);if(sel.picks.length>need)sel.picks.shift();}
+    updateSummary();
+  });
+  updateSummary();
+}
+function oddsOf(){
+  if(sel.type==="quinella"&&sel.picks.length===2){
+    const key=[Math.min(...sel.picks)-1,Math.max(...sel.picks)-1].join("-");
+    return race.qOdds[key];
+  }
+  if(sel.picks.length===1){
+    const h=race.horses[sel.picks[0]-1];
+    return sel.type==="win"?h.winOdds:h.placeOdds;
+  }
+  return null;
+}
+function updateSummary(){
+  document.querySelectorAll(".horse").forEach(el=>
+    el.setAttribute("aria-pressed",sel.picks.includes(+el.dataset.no)));
+  $("#pick-hint").textContent=sel.type==="quinella"?"（选两匹，头两名不分次序）":"（选一匹）";
+  const odds=oddsOf(), btn=$("#btn-bet");
+  if(!odds){$("#summary").textContent="先选马。";btn.disabled=true;return;}
+  const names=sel.picks.map(n=>n+"."+race.horses[n-1].name).join(" + ");
+  $("#summary").innerHTML=TYPE[sel.type]+" <b>"+esc(names)+"</b> · 注码 "+sel.stake+
+    " · 赔率 <span class='odds'>"+fmt(odds)+"</span>（隐含胜率 "+pct(1/odds)+"）· 中了连本收回约 "+Math.round(sel.stake*odds);
+  btn.disabled=sel.stake>me.balance;
+  if(sel.stake>me.balance)$("#summary").innerHTML+=' <span class="neg">注码超过 balance</span>';
+}
+document.querySelectorAll("#bet-types button").forEach(b=>b.onclick=()=>{
+  sel.type=b.dataset.type;
+  if(sel.type!=="quinella"&&sel.picks.length>1)sel.picks=sel.picks.slice(0,1);
+  document.querySelectorAll("#bet-types button").forEach(x=>x.setAttribute("aria-pressed",x===b));
+  updateSummary();
+});
+document.querySelectorAll("#stakes button").forEach(b=>b.onclick=()=>{
+  sel.stake=+b.dataset.stake;
+  document.querySelectorAll("#stakes button").forEach(x=>x.setAttribute("aria-pressed",x===b));
+  updateSummary();
+});
+$("#btn-bet").onclick=async()=>{
+  $("#btn-bet").disabled=true;
+  try{
+    const d=await api("/api/account/race/bet",{raceId:race.raceId,type:sel.type,picks:sel.picks,stake:sel.stake});
+    race=null;setUser(d.user);
+    $("#screen-bet").hidden=true;$("#screen-result").hidden=false;$("#screen-home").hidden=true;
+    const r=d.result, names=r.order.slice(0,3).map((n,i)=>(i+1)+". "+n+"号 "+esc(raceName(n))).join(" · ");
+    $("#result-title").innerHTML=(r.hit?"🎉 中了！":"没中。")+" "+(r.delta>=0?'<span class="pos">+'+r.delta+"</span>":'<span class="neg">'+r.delta+"</span>");
+    $("#result-body").innerHTML="<p>前三名："+names+"</p>"+
+      "<p>你的注："+TYPE[d.bet.type]+" "+d.bet.picks.join("+")+" · "+d.bet.stake+" @ "+fmt(d.bet.odds)+
+      (r.hit?" · 收回 "+r.payout:"")+"</p>"+
+      "<p class='big'>balance "+r.balanceBefore+" → "+r.balanceAfter+"</p>"+
+      (r.bankrupt?'<p class="warn">💸 balance 不足 10，视为破产：已自动重置为 1000，破产次数 +1。排行榜还在，重新爬吧。</p>':"")+
+      "<p class='muted'>模型胜率 "+pct(r.review.modelP)+" vs 隐含胜率 "+pct(r.review.impliedP)+
+      "（期望值 "+(r.review.ev>=0?"+":"")+pct(r.review.ev)+"）</p>";
+    $("#result-lesson").textContent=r.review.lesson;
+    loadBoard();
+  }catch(e){showErr(e.message);$("#btn-bet").disabled=false;}
+};
+function raceName(no){const h=lastRaceHorses[no-1];return h?h.name:"";}
+
+loadMe();loadBoard();
+</script>
+</body>
+</html>

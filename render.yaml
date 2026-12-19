@@ -3,8 +3,16 @@ services:
     name: hk-horse-racing-multiplayer
     runtime: node
     plan: free
-    buildCommand: "true"
+    buildCommand: npm install --omit=dev
     startCommand: node server.mjs
     envVars:
       - key: NODE_VERSION
         value: "20"
+      - key: MONGODB_URI
+        sync: false
+      - key: RESEND_API_KEY
+        sync: false
+      - key: MAIL_FROM
+        sync: false
+      - key: OTP_SECRET
+        sync: false
