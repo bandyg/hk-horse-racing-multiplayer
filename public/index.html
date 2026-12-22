@@ -45,6 +45,7 @@ canvas{width:100%;height:auto;display:block;border-radius:14px;background:#0a2e1
 .modal{position:fixed;inset:0;background:rgba(3,10,20,.72);display:flex;align-items:center;justify-content:center;z-index:50;padding:20px}
 .modal .box{background:var(--card,#10263f);border:1px solid var(--line);border-radius:16px;padding:22px;max-width:360px;width:100%}
 </style>
+<script type="importmap">{"imports":{"three":"/race3d/vendor/three.module.js?v=20261223","three/addons/":"/race3d/vendor/addons/"}}</script>
 </head>
 <body>
 <div class="wrap">
@@ -117,8 +118,9 @@ canvas{width:100%;height:auto;display:block;border-radius:14px;background:#0a2e1
 </section>
 
 <section id="screen-race" class="card" hidden>
-  <div class="row"><span class="big" id="race-live-title"></span><span class="chip">结算倒计时 <b id="race-count">–</b></span></div>
+  <div class="row"><span class="big" id="race-live-title"></span><span class="chip">结算倒计时 <b id="race-count">–</b></span><button id="btn-skip" data-testid="skip">跳过动画 ⏩</button></div>
   <canvas id="track" width="920" height="430" aria-label="赛马动画"></canvas>
+  <div id="race3d" hidden></div>
   <p id="commentary" aria-live="polite" class="big" style="font-size:18px">马匹入闸……</p>
   <div id="race-bets" class="muted"></div>
 </section>
@@ -391,25 +393,51 @@ function renderRace(){
   animKey=key;
   runRace(race,state.order);
 }
-function runRace(race,order){
-  const cv=$("#track"),ctx=cv.getContext("2d");
-  const finishAt={};order.forEach((no,i)=>finishAt[no]=0.86+i*0.022);
-  const totalMs=(reduced?900:Math.max(1500,(state.raceSeconds-0.6)*1000));
-  const leftMs=Math.max(600,(secondsLeft()??state.raceSeconds)*1000-400);
-  const dur=Math.min(totalMs,leftMs), t0=performance.now();
+async function waitRace3D(ms){
+  const t0=Date.now();
+  while(!window.Race3D && Date.now()-t0<ms) await new Promise(r=>setTimeout(r,100));
+  return window.Race3D||null;
+}
+let raceCtl=null, raceToken=0;
+$("#btn-skip").onclick=()=>{ if(raceCtl) raceCtl.skip(); };
+async function runRace(race,order){
+  const token=++raceToken;
   const lines=["闸门打开！","前置马抢出带头，步速不慢。","入弯了，内档马守住好位。","转入直路，彩衣一片冲上来！","最后 200 米，看看谁还有后劲！"];
   let lineIdx=-1;
+  const totalMs=(reduced?900:Math.max(1500,(state.raceSeconds-0.6)*1000));
+  const leftMs=Math.max(600,(secondsLeft()??state.raceSeconds)*1000-400);
+  const dur=Math.min(totalMs,leftMs);
+  const onTick=t=>{
+    const li=Math.min(lines.length-1,Math.floor(t*lines.length));
+    if(li!==lineIdx){lineIdx=li;$("#commentary").textContent=lines[li];}
+  };
+  const onDone=()=>{
+    const w=race.horses[order[0]-1];
+    $("#commentary").textContent="冲线！冠军是 "+w.no+" 号 "+w.name+"！等服务器结算……";
+  };
+  if(!reduced){
+    try{
+      const mod=await waitRace3D(Math.min(2500,dur*0.4));
+      if(mod && token===raceToken){
+        $("#track").hidden=true; $("#race3d").hidden=false;
+        raceCtl=await mod.play($("#race3d"),{horses:race.horses,order,durationMs:dur,onTick,onDone});
+        return;
+      }
+    }catch(e){ console.warn("3D 画面不可用，回退 2D",e); }
+  }
+  if(token!==raceToken) return;
+  $("#race3d").hidden=true; $("#track").hidden=false;
+  const cv=$("#track"),ctx=cv.getContext("2d");
+  const finishAt={};order.forEach((no,i)=>finishAt[no]=0.86+i*0.022);
+  const t0=performance.now();
   cancelAnimationFrame(animId);
+  raceCtl={skip(){ cancelAnimationFrame(animId); drawTrack(ctx,cv,race,1,finishAt); onDone(); }};
   function frame(now){
     const t=Math.min(1,(now-t0)/dur);
     drawTrack(ctx,cv,race,t,finishAt);
-    const li=Math.min(lines.length-1,Math.floor(t*lines.length));
-    if(li!==lineIdx){lineIdx=li;$("#commentary").textContent=lines[li];}
+    onTick(t);
     if(t<1)animId=requestAnimationFrame(frame);
-    else{
-      const w=race.horses[order[0]-1];
-      $("#commentary").textContent="冲线！冠军是 "+w.no+" 号 "+w.name+"！等服务器结算……";
-    }
+    else onDone();
   }
   animId=requestAnimationFrame(frame);
 }
@@ -495,6 +523,13 @@ function renderFinal(){
 if(session){startPolling();poll();}
 render();
 window.__mp={get state(){return state},get session(){return session}};
+</script>
+<script type="module">
+// 3D 比赛画面桥：加载失败时 window.Race3D 不存在，游戏自动回退 2D 动画
+import {preloadRace3D, playRace3D, stopRace3D} from '/race3d/race3d.js?v=20261223';
+window.Race3D={play:playRace3D, stop:stopRace3D};
+if(!matchMedia('(prefers-reduced-motion: reduce)').matches)
+  setTimeout(()=>preloadRace3D().catch(()=>{}),600);
 </script>
 </body>
 </html>

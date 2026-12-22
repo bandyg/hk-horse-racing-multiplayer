@@ -2,6 +2,7 @@
 // Server-authoritative: rooms, 30s betting window, race result, settlement, ranking.
 import http from "node:http";
 import { readFile } from "node:fs/promises";
+import { gzipSync } from "node:zlib";
 import { randomUUID, randomInt } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
@@ -744,6 +745,28 @@ async function handleAccountApi(req, res, url, parts) {
 const clientHtml=await readFile(path.join(__dirname,"public","index.html"),"utf8").catch(()=>null);
 const soloHtml=await readFile(path.join(__dirname,"public","solo.html"),"utf8").catch(()=>null);
 const accountHtml=await readFile(path.join(__dirname,"public","account.html"),"utf8").catch(()=>null);
+// ---------- 3D 比赛画面静态资源（public/race3d/，本地 vendor，无 CDN） ----------
+const STATIC_TYPES={".js":"text/javascript; charset=utf-8",".b64":"text/plain; charset=utf-8",".md":"text/markdown; charset=utf-8"};
+const staticCache=new Map();
+async function serveRace3d(req,res,pathname){
+  const rel=decodeURIComponent(pathname.slice("/race3d/".length));
+  if(!rel||rel.includes("..")||rel.startsWith("/"))throw httpErr(404,"找不到这个页面");
+  const ext=rel.slice(rel.lastIndexOf("."));
+  const type=STATIC_TYPES[ext];
+  if(!type)throw httpErr(404,"找不到这个页面");
+  let entry=staticCache.get(rel);
+  if(!entry){
+    const raw=await readFile(path.join(__dirname,"public","race3d",rel)).catch(()=>null);
+    if(!raw)throw httpErr(404,"找不到这个页面");
+    entry={raw,gz:gzipSync(raw,{level:9})};
+    staticCache.set(rel,entry);
+  }
+  const useGz=/\bgzip\b/.test(req.headers["accept-encoding"]||"");
+  const body=useGz?entry.gz:entry.raw;
+  res.writeHead(200,{"content-type":type,"cache-control":"public, max-age=86400",
+    ...(useGz?{"content-encoding":"gzip"}:{}),"content-length":body.length});
+  return res.end(body);
+}
 function sendJson(res,status,obj){
   const body=JSON.stringify(obj);
   res.writeHead(status,{"content-type":"application/json; charset=utf-8",
@@ -795,6 +818,7 @@ const server=http.createServer(async(req,res)=>{
       res.writeHead(200,{"content-type":"text/html; charset=utf-8","cache-control":"no-store"});
       return res.end(accountHtml);
     }
+    if(req.method==="GET"&&url.pathname.startsWith("/race3d/"))return serveRace3d(req,res,url.pathname);
     if(req.method==="GET"&&url.pathname==="/health")return sendJson(res,200,{ok:true,rooms:rooms.size});
     if(parts[0]!=="api")throw httpErr(404,"找不到这个页面");
     if(await handleAccountApi(req,res,url,parts))return;

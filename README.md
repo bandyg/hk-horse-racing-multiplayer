@@ -74,7 +74,11 @@ npx pm2 start server.mjs --name hk-racing
 ## 文件清单
 
 - `server.mjs` — 服务端（房间/倒计时/结算/排名全在服务器判定；账号数据存 MongoDB Atlas）
-- `public/index.html` — 手机客户端（单文件，内嵌 CSS/JS）
+- `public/index.html` — 多人房间客户端（内嵌 CSS/JS）
+- `public/solo.html` — 单人同种子挑战版（`/solo?seed=`）
+- `public/account.html` — 账号排行榜版（`/account`）
+- `public/race3d/` — 3D 比赛画面（Three.js 本地 vendor + 马/赛场模型；
+  模型以 base64 文本存放、服务器 gzip 传输，客户端解码加载）
 - `package.json` — `npm start` 入口
 - `Dockerfile` / `render.yaml` — 部署配置
 - `test/simulate.mjs` — 3 名模拟玩家跑完 5 场的接口测试
@@ -103,3 +107,15 @@ balance < 10 视为破产，自动重置 1000 且破产次数 +1。排行榜按 
 - `RESEND_API_KEY`（必填）— Resend 发 OTP 邮件；不设则验证码只打服务器日志（本地开发模式）。
 - `MAIL_FROM` — 已验证域名发件人，如 `沙田赛日 <otp@mail.funfin.online>`
 - `OTP_SECRET` — 任意长随机串（不设则每进程随机，重启后未用验证码失效）
+
+## 3D 比赛画面
+
+三个入口（多人房间 / solo / account）开跑后都播同一套 3D 夜赛画面：
+程序化四拍 gallop 步态（悬空收拢、支撑蹄零滑步）、黑布黄字号布贴肋部
+鞍下肚带压布、骑师短镫前倾、电影镜头 + 冲线慢动作、实时名次牌。
+服务器仍是唯一结算权威，3D 只是表现层：位置曲线由服务器名次确定性
+生成，所有客户端看到同一名次，冲线顺序与结算一致。
+资源在页面打开后预加载（约 2MB gzip 传输），WebGL 不可用或加载失败时
+自动回退原 2D 动画；`prefers-reduced-motion` 时直接用 2D 短动画。
+三入口都有「跳过动画」。已知短板：马为阿拉伯体型（高颈扬尾）、
+骑师无五官、看台无观众、直路无弯道。
