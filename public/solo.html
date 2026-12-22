@@ -26,6 +26,7 @@ button:hover{filter:brightness(1.15)}button:disabled{opacity:.45;cursor:not-allo
 .odds{color:var(--gold);font-weight:800}
 table{width:100%;border-collapse:collapse}td,th{padding:8px;border-bottom:1px solid var(--line);text-align:left}
 canvas{width:100%;height:auto;display:block;border-radius:14px;background:#0a2e1f}
+[hidden]{display:none!important}/* layout-fix-20261223: canvas display:block must not override hidden (3D mode blank placeholder) */
 .lesson{background:#0b2a1c;border:1px solid #1f6b43;border-radius:12px;padding:12px 14px;margin:12px 0;line-height:1.65}
 .warn{background:#2a2107;border:1px solid #8a6d1f;border-radius:12px;padding:12px 14px;line-height:1.65}
 .big{font-size:22px;font-weight:800}.muted{color:var(--muted)} .pos{color:#5ee38d}.neg{color:#ff8a8a}
