@@ -5,36 +5,75 @@
 // 步态：左领跑四拍落蹄（右后→左后→右前→左前）、悬空相四肢收拢、
 // 支撑蹄贴地匀速后移零滑步、相位由已跑距离推进。
 // 号布：黑布黄字贴肋部两侧、鞍压布上、肚带环腹、号码靠后避开骑师腿。
-import * as THREE from 'three';
-import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
-import { clone as skeletonClone } from 'three/addons/utils/SkeletonUtils.js';
+// 相对路径导入（不用 importmap：iOS Safari <16.4 不支持 importmap，
+// 旧版会整模块加载失败、每场静默回退 2D —— 2026-12-23 手机无 3D 根因之一）
+import * as THREE from './vendor/three.module.js?v=20261223b';
+import { GLTFLoader } from './vendor/addons/loaders/GLTFLoader.js?v=20261223b';
+import { clone as skeletonClone } from './vendor/addons/utils/SkeletonUtils.js?v=20261223b';
+export const RACE3D_VERSION='20261223b';
 
 const START_X = -66, STRIDE = 5.35;
 const TINTS = [0x9a6a42,0x7c4f2e,0x5f3d26,0x4a3423,0xa97a4e,0x6e452a,0x8a5a34,0x3c2a1c];
 
 let assetsPromise = null, assets = null;
+const progressListeners = new Set();
 export function race3DReady(){ return !!assets; }
-export function preloadRace3D(){
+export function onRace3DProgress(fn){ progressListeners.add(fn); return ()=>progressListeners.delete(fn); }
+function emitProgress(p){ for(const fn of progressListeners) try{ fn(p); }catch(_){} }
+export function preloadRace3D(onProgress){
+  if(onProgress) progressListeners.add(onProgress);
+  if(assets){ if(onProgress)onProgress(1); return Promise.resolve(assets); }
   if(!assetsPromise){
     assetsPromise = (async()=>{
-      if(!window.WebGLRenderingContext) throw new Error('WebGL 不可用');
+      if(!window.WebGLRenderingContext) throw new Error('设备不支持 WebGL');
       const test = document.createElement('canvas');
-      if(!(test.getContext('webgl2') || test.getContext('webgl'))) throw new Error('WebGL 不可用');
+      const tctx = test.getContext('webgl2') || test.getContext('webgl');
+      if(!tctx) throw new Error('设备不支持 WebGL');
+      // 释放测试 context：iOS 对同时存在的 WebGL context 数量有限，不释放会挤占正式渲染
+      const lose = tctx.getExtension && tctx.getExtension('WEBGL_lose_context');
+      if(lose) lose.loseContext();
       const loader = new GLTFLoader();
-      const fetchGlb = async (url)=>{
+      // 已知解压后字节数（gzip 传输时 content-length 是压缩值，不能直接算进度）
+      const EXPECTED = { track:363851, horse:3075232 };
+      const got = { track:0, horse:0 };
+      const report = ()=>emitProgress(Math.min(0.99,
+        (got.track+got.horse)/(EXPECTED.track+EXPECTED.horse)));
+      const fetchGlb = async (url, key)=>{
         const r = await fetch(url);
-        if(!r.ok) throw new Error('3D 资源加载失败 '+r.status);
-        const b64 = (await r.text()).replace(/\s/g,'');
+        if(!r.ok) throw new Error('3D 资源加载失败 HTTP '+r.status);
+        let text;
+        if(r.body && r.body.getReader){
+          const reader = r.body.getReader(), dec = new TextDecoder();
+          let out='';
+          for(;;){
+            const {done, value} = await reader.read();
+            if(done) break;
+            got[key]+=value.length; report();
+            out += dec.decode(value, {stream:true});
+          }
+          text = out + dec.decode();
+        }else{
+          text = await r.text(); got[key]=EXPECTED[key]; report();
+        }
+        const b64 = text.replace(/\s/g,'');
         const bin = atob(b64), buf = new Uint8Array(bin.length);
         for(let i=0;i<bin.length;i++) buf[i]=bin.charCodeAt(i);
         return loader.parseAsync(buf.buffer, '');
       };
-      const [trackG, horseG] = await Promise.all([
-        fetchGlb('/race3d/assets/track.glb.b64'),
-        fetchGlb('/race3d/assets/horse-real.glb.b64'),
-      ]);
-      assets = {trackG, horseG};
-      return assets;
+      let lastErr=null;
+      for(let attempt=1; attempt<=2; attempt++){   // 失败自动重试一次
+        try{
+          got.track=0; got.horse=0; report();
+          const [trackG, horseG] = await Promise.all([
+            fetchGlb('/race3d/assets/track.glb.b64?v=20261223b','track'),
+            fetchGlb('/race3d/assets/horse-real.glb.b64?v=20261223b','horse'),
+          ]);
+          assets = {trackG, horseG};
+          emitProgress(1);
+          return assets;
+        }catch(e){ lastErr=e; if(attempt<2) await new Promise(r=>setTimeout(r,800)); }
+      }
+      throw lastErr;
     })().catch(e=>{ assetsPromise=null; throw e; });
   }
   return assetsPromise;
@@ -265,24 +304,33 @@ export function stopRace3D(){ if(current) current.stop(); }
 // 返回 controller {skip, stop}；加载/WebGL 失败时 reject，调用方回退 2D。
 export async function playRace3D(container, opts){
   stopRace3D();
-  const {horses:horseDefs, order, durationMs=7000, onTick, onDone} = opts;
+  const {horses:horseDefs, order, durationMs=7000, onTick, onDone, onProgress, reducedMotion=false} = opts;
   container.innerHTML='';
   container.style.position='relative';
   const loading=document.createElement('div');
-  loading.textContent='🏇 3D 赛场加载中……';
+  loading.textContent='🏇 3D 赛场加载中…… 0%';
   loading.style.cssText='position:absolute;inset:0;display:flex;align-items:center;justify-content:center;color:#cfe2f5;background:#0a1626;border-radius:14px;font-size:16px;z-index:3';
   container.appendChild(loading);
   let trackG, horseG;
+  const offProg = onRace3DProgress(p=>{
+    const pct=Math.round(p*100);
+    loading.textContent='🏇 3D 赛场加载中…… '+pct+'%';
+    if(onProgress) onProgress(p);
+  });
   try{ ({trackG, horseG} = await preloadRace3D()); }
-  catch(e){ container.innerHTML=''; throw e; }
+  catch(e){ offProg(); container.innerHTML=''; throw e; }
+  offProg();
 
   const W = container.clientWidth || 920;
   const H = Math.round(W*430/920);
-  const renderer = new THREE.WebGLRenderer({antialias:true,preserveDrawingBuffer:true});
-  renderer.setPixelRatio(Math.min(devicePixelRatio||1, W<640?1.5:2));
+  // 移动端降档而非回退 2D：低端机降 DPR/关阴影/关抗锯齿。
+  // preserveDrawingBuffer 在移动 GPU 上代价大且无必要，去掉。
+  const lowEnd = (navigator.hardwareConcurrency||8)<=4 || (navigator.deviceMemory||8)<=4;
+  const renderer = new THREE.WebGLRenderer({antialias:!lowEnd});
+  renderer.setPixelRatio(Math.min(devicePixelRatio||1, W<640?(lowEnd?1.25:1.5):2));
   renderer.setSize(W,H);
   renderer.domElement.style.cssText='width:100%;height:auto;display:block;border-radius:14px;background:#0a1626';
-  renderer.shadowMap.enabled=true;
+  renderer.shadowMap.enabled=!lowEnd;
   renderer.shadowMap.type=THREE.PCFSoftShadowMap;
   renderer.outputColorSpace=THREE.SRGBColorSpace;
   renderer.toneMapping=THREE.ACESFilmicToneMapping;
@@ -420,9 +468,9 @@ export async function playRace3D(container, opts){
     const V3=(x,y,z)=>new THREE.Vector3(x,y,z);
     const s15=t*15;
     let pos=V3(leaderX-4,3.2,13.5), look=V3(leaderX+6,1.6,-2);
-    const k1=smooth(4.2,5.4,s15);
+    const k1=reducedMotion?0:smooth(4.2,5.4,s15); // 减少动态效果：固定侧面跟随镜头，不切镜
     pos.lerp(V3(leaderX+16,2.9,10.5),k1); look.lerp(V3(leaderX+1,1.6,0),k1);
-    const k2=smooth(9.2,10.4,s15);
+    const k2=reducedMotion?0:smooth(9.2,10.4,s15);
     pos.lerp(V3(73,2.7,10),k2); look.lerp(V3(Math.min(leaderX+3,63),1.6,0),k2);
     camera.position.copy(pos); camera.lookAt(look);
     moon.position.set(leaderX-40,70,55);

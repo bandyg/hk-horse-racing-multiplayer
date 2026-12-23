@@ -748,7 +748,7 @@ const accountHtml=await readFile(path.join(__dirname,"public","account.html"),"u
 // ---------- 3D 比赛画面静态资源（public/race3d/，本地 vendor，无 CDN） ----------
 const STATIC_TYPES={".js":"text/javascript; charset=utf-8",".b64":"text/plain; charset=utf-8",".md":"text/markdown; charset=utf-8"};
 const staticCache=new Map();
-async function serveRace3d(req,res,pathname){
+async function serveRace3d(req,res,pathname,versioned){
   const rel=decodeURIComponent(pathname.slice("/race3d/".length));
   if(!rel||rel.includes("..")||rel.startsWith("/"))throw httpErr(404,"找不到这个页面");
   const ext=rel.slice(rel.lastIndexOf("."));
@@ -763,7 +763,11 @@ async function serveRace3d(req,res,pathname){
   }
   const useGz=/\bgzip\b/.test(req.headers["accept-encoding"]||"");
   const body=useGz?entry.gz:entry.raw;
-  res.writeHead(200,{"content-type":type,"cache-control":"public, max-age=86400",
+  // 带 ?v= 版本号的资产长缓存 immutable（发新版换版本号即可破缓存）；
+  // 无版本号的只缓存 1 天。HTML 本身 no-store，不会拿到旧页。
+  res.writeHead(200,{"content-type":type,
+    "cache-control":versioned?"public, max-age=31536000, immutable":"public, max-age=86400",
+    "vary":"accept-encoding",
     ...(useGz?{"content-encoding":"gzip"}:{}),"content-length":body.length});
   return res.end(body);
 }
@@ -818,7 +822,7 @@ const server=http.createServer(async(req,res)=>{
       res.writeHead(200,{"content-type":"text/html; charset=utf-8","cache-control":"no-store"});
       return res.end(accountHtml);
     }
-    if(req.method==="GET"&&url.pathname.startsWith("/race3d/"))return serveRace3d(req,res,url.pathname);
+    if(req.method==="GET"&&url.pathname.startsWith("/race3d/"))return serveRace3d(req,res,url.pathname,url.searchParams.has("v"));
     if(req.method==="GET"&&url.pathname==="/health")return sendJson(res,200,{ok:true,rooms:rooms.size});
     if(parts[0]!=="api")throw httpErr(404,"找不到这个页面");
     if(await handleAccountApi(req,res,url,parts))return;
