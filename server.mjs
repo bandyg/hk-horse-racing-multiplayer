@@ -6,6 +6,7 @@ import { gzipSync } from "node:zlib";
 import { randomUUID, randomInt } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
+import { makeRaceProcess, hashSeed } from "./public/race3d/race-process.js";
 
 const PORT = Number(process.env.PORT || 3000);
 const BET_SECONDS = Number(process.env.BET_SECONDS || 30);
@@ -127,7 +128,7 @@ function httpErr(status,msg){const e=new Error(msg);e.status=status;return e;}
 function createRoom(nickname){
   const code=newRoomCode();
   const room={code,createdAt:Date.now(),lastActive:Date.now(),phase:"lobby",
-    players:[],raceIdx:0,races:null,seed:null,bets:{},order:null,
+    players:[],raceIdx:0,races:null,seed:null,bets:{},order:null,process:null,
     deadline:null,timer:null,settlement:null,history:[],prevRanks:{}};
   rooms.set(code,room);
   const host=addPlayer(room,nickname,true);
@@ -170,7 +171,7 @@ function startMatch(room){
   startBetting(room);
 }
 function startBetting(room){
-  room.phase="betting";room.bets={};room.order=null;room.settlement=null;
+  room.phase="betting";room.bets={};room.order=null;room.process=null;room.settlement=null;
   room.deadline=Date.now()+BET_SECONDS*1000;
   schedule(room,BET_SECONDS*1000,()=>startRacing(room));
 }
@@ -179,6 +180,9 @@ function startRacing(room){
   const race=room.races[room.raceIdx];
   const rng=mulberry32(room.seed*31+room.raceIdx*997+5);
   room.order=sampleOrder(race.horses,rng).map(h=>h.no);
+  // 真实比赛进程：服务器生成每匹马位置曲线并下发，所有客户端 2D/3D 看到同一排位变化
+  room.process=makeRaceProcess({horses:race.horses,order:room.order,
+    seed:hashSeed(room.seed,room.raceIdx,"process"),dist:race.dist});
   room.phase="racing";
   room.deadline=Date.now()+RACE_SECONDS*1000;
   schedule(room,RACE_SECONDS*1000,()=>settle(room));
@@ -268,6 +272,7 @@ function publicState(room,me){
       online:now-p.lastSeen<15000})),
     race:(room.phase==="lobby")?null:publicRace(room),
     order:(room.phase==="racing"||room.phase==="settlement"||room.phase==="final")?room.order:null,
+    process:(room.phase==="racing"||room.phase==="settlement"||room.phase==="final")?room.process:null,
     settlement:(room.phase==="settlement"||room.phase==="final")?room.settlement:null,
     leaderboard:rankings(room),
     finalRanking:room.phase==="final"?rankings(room):null,
@@ -289,7 +294,7 @@ function leaveRoom(room,player){
 function endMatch(room){
   clearTimer(room);
   room.phase="lobby";room.raceIdx=0;room.races=null;room.seed=null;
-  room.bets={};room.order=null;room.settlement=null;room.history=[];room.prevRanks={};
+  room.bets={};room.order=null;room.process=null;room.settlement=null;room.history=[];room.prevRanks={};
   room.deadline=null;
   room.players.forEach(p=>{p.balance=START_BALANCE;p.decisionScores=[];});
   touch(room);
@@ -714,6 +719,9 @@ async function handleAccountApi(req, res, url, parts) {
     const bet = { type, picks, stake, odds };
     const result = {
       order, hit, payout, delta, balanceBefore, balanceAfter, bankrupt,
+      // 真实比赛进程曲线（2D/3D 共用，终点名次与 order 一致）
+      process: makeRaceProcess({horses:race.horses,order,
+        seed:hashSeed(open.seed,open.race_index,"process"),dist:race.dist}),
       review: {
         winnerNo: order[0], winnerName: race.horses[order[0] - 1].name,
         modelP: p, impliedP: 1 / odds, ev: p * odds - 1,

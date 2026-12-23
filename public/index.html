@@ -79,7 +79,7 @@ window.Race3DLoader=(function(){
   function attempt(n){
     set("loading",Math.max(L.pct,2),null);
     // 重试时加 r 参数绕开浏览器缓存的失败模块记录
-    return import("/race3d/race3d.js?v=20261223b"+(n>1?"&r="+n:"")).then(function(mod){
+    return import("/race3d/race3d.js?v=20261223c"+(n>1?"&r="+n:"")).then(function(mod){
       L.mod=mod; set("loading",15);
       return mod.preloadRace3D(function(p){if(L.state!=="ready")set("loading",15+85*p);});
     }).then(function(){ set("ready",100,null); return L.mod; })
@@ -454,7 +454,7 @@ function renderRace(){
   const key=state.roomCode+"-race-"+state.raceIdx;
   if(animKey===key)return;
   animKey=key;
-  runRace(race,state.order);
+  runRace(race,state.order,state.process);
 }
 /* 开跑等待 3D 就绪：显示加载进度，超时/失败抛错由调用方回退 2D 并提示原因。
    旧逻辑只等模块 2.5–3 秒、超时静默回退 —— 手机慢网/冷启动必中招。 */
@@ -473,17 +473,59 @@ function fallbackNote(e){
   n.textContent="⚠️ 3D 画面没加载出来（"+(e&&e.message?e.message:e)+"），本场先用 2D 动画。下一场会自动重试 3D。";
   n.hidden=false;
 }
+
+/* 共享比赛进程（real-race-process-20261223c）：2D/3D 读同一条位置曲线，
+   排位先后全程一致；多人/account 用服务器下发的 process，
+   solo 用同种子确定性生成。解说按当前真实排位生成。 */
+let raceProcessMod=null;
+function procPos(process,no,t){
+  const a=process.positions[no]||process.positions[String(no)]; if(!a)return 0;
+  const x=Math.max(0,Math.min(1,t))*process.steps;
+  const k=Math.min(process.steps-1,Math.floor(x)), f=x-k;
+  return a[k]+(a[k+1]-a[k])*f;
+}
+function procStandings(process,t){
+  return Object.keys(process.positions).map(Number)
+    .sort((a,b)=>procPos(process,b,t)-procPos(process,a,t)||process.order.indexOf(a)-process.order.indexOf(b));
+}
+async function ensureRaceProcess(horses,order,serverProcess,seedParts,dist){
+  try{
+    if(!raceProcessMod)raceProcessMod=await import("/race3d/race-process.js?v=20261223c");
+    const process=(serverProcess&&serverProcess.positions)?serverProcess
+      :raceProcessMod.makeRaceProcess({horses,order,seed:raceProcessMod.hashSeed(...seedParts),dist});
+    window.__raceProcess=process; return process;
+  }catch(e){
+    console.warn("比赛进程模块加载失败，用终点锚定应急曲线",e);
+    const steps=80,positions={};
+    order.forEach((no,i)=>{positions[no]=Array.from({length:steps+1},(_,k)=>{
+      const t=k/steps; return t*(1-i*0.008*Math.min(1,Math.max(0,(t-0.3)/0.7)));});});
+    const process={version:"emergency",seed:0,steps,order:[...order],positions};
+    window.__raceProcess=process; return process;
+  }
+}
+function commentaryFor(horses,t,standings){
+  if(!standings||!standings.length)return "马匹入闸……";
+  const name=no=>{const h=horses[no-1];return h?no+" 号 "+h.name:no+" 号";};
+  const lead=standings[0],second=standings[1];
+  if(t<0.08)return "闸门打开！"+name(lead)+" 抢出带头。";
+  if(t<0.35)return name(lead)+" 领放，"+name(second)+" 紧跟其后。";
+  if(t<0.62)return "中段争夺："+name(lead)+" 在前，"+name(second)+" 正在施压。";
+  if(t<0.85)return "转入直路！"+name(lead)+" 领先，"+name(second)+" 发力追赶。";
+  return "最后冲刺！"+name(lead)+" 与 "+name(second)+" 斗得难分难解！";
+}
 let raceCtl=null, raceToken=0;
 $("#btn-skip").onclick=()=>{ if(raceCtl) raceCtl.skip(); };
-async function runRace(race,order){
+async function runRace(race,order,serverProcess){
   const token=++raceToken;
-  const lines=["闸门打开！","前置马抢出带头，步速不慢。","入弯了，内档马守住好位。","转入直路，彩衣一片冲上来！","最后 200 米，看看谁还有后劲！"];
-  let lineIdx=-1;
+  const process=await ensureRaceProcess(race.horses,order,serverProcess,
+    [state.roomCode,state.raceIdx,order.join("-")],race.dist);
+  if(token!==raceToken)return;
+  let lastLine="";
   const totalMs=Math.max(1500,(state.raceSeconds-0.6)*1000);
   let dur=Math.min(totalMs,Math.max(600,(secondsLeft()??state.raceSeconds)*1000-400));
-  const onTick=t=>{
-    const li=Math.min(lines.length-1,Math.floor(t*lines.length));
-    if(li!==lineIdx){lineIdx=li;$("#commentary").textContent=lines[li];}
+  const onTick=(t,standings)=>{
+    const line=commentaryFor(race.horses,t,standings||procStandings(process,t));
+    if(line!==lastLine){lastLine=line;$("#commentary").textContent=line;}
   };
   const onDone=()=>{
     const w=race.horses[order[0]-1];
@@ -499,26 +541,24 @@ async function runRace(race,order){
     const mod=await window.Race3DLoader.ensure(waitMs).finally(off);
     if(skipped||token!==raceToken)return;
     dur=Math.max(1200,Math.min(totalMs,(secondsLeft()??state.raceSeconds)*1000-400));
-    raceCtl=await mod.playRace3D($("#race3d"),{horses:race.horses,order,durationMs:dur,onTick,onDone,reducedMotion:reduced});
+    raceCtl=await mod.playRace3D($("#race3d"),{horses:race.horses,order,process,durationMs:dur,onTick,onDone,reducedMotion:reduced});
     return;
   }catch(e){ console.warn("3D 画面不可用，回退 2D",e); if(token===raceToken)fallbackNote(e); }
   if(token!==raceToken) return;
   $("#race3d").hidden=true; $("#track").hidden=false;
   const cv=$("#track"),ctx=cv.getContext("2d");
-  const finishAt={};order.forEach((no,i)=>finishAt[no]=0.86+i*0.022);
   const t0=performance.now();
   cancelAnimationFrame(animId);
-  raceCtl={skip(){ cancelAnimationFrame(animId); drawTrack(ctx,cv,race,1,finishAt); onDone(); }};
+  raceCtl={skip(){ cancelAnimationFrame(animId); onTick(1,drawTrack(ctx,cv,race,1,process)); onDone(); }};
   function frame(now){
     const t=Math.min(1,(now-t0)/dur);
-    drawTrack(ctx,cv,race,t,finishAt);
-    onTick(t);
+    onTick(t,drawTrack(ctx,cv,race,t,process));
     if(t<1)animId=requestAnimationFrame(frame);
     else onDone();
   }
   animId=requestAnimationFrame(frame);
 }
-function drawTrack(ctx,cv,race,t,finishAt){
+function drawTrack(ctx,cv,race,t,process){
   const W=cv.width,H=cv.height,laneH=H/8;
   const sky=ctx.createLinearGradient(0,0,0,H);sky.addColorStop(0,"#0b2a4a");sky.addColorStop(.25,"#14532d");sky.addColorStop(1,"#0e5a34");
   ctx.fillStyle=sky;ctx.fillRect(0,0,W,H);
@@ -531,14 +571,15 @@ function drawTrack(ctx,cv,race,t,finishAt){
   }
   ctx.fillStyle="#f5c451";ctx.fillRect(W-72,0,5,H);
   ctx.save();ctx.translate(W-58,H/2);ctx.rotate(-Math.PI/2);ctx.fillStyle="#fff";ctx.font="bold 15px sans-serif";ctx.textAlign="center";ctx.fillText("终 点 FINISH",0,0);ctx.restore();
+  // 与 3D 共用同一条进程曲线：x 只由 process 位置决定，排位先后与 3D 完全一致
   race.horses.forEach((h,i)=>{
-    const y=i*laneH+laneH/2, ft=finishAt[h.no], prog=Math.min(1,t/ft);
-    let ease=prog<.15?prog*prog/.15:prog;
-    const lead=(h.style==="前置"?0.055:h.style==="后上"?-0.055:h.style==="跟前"?0.025:-0.015)+(((h.no*37)%11)-5)/220;
-    ease=Math.max(0,Math.min(1,ease+lead*4*prog*(1-prog)));
-    const x=70+ease*(W-170)+Math.sin(t*22+h.no*2.7)*3*(1-prog);
+    const y=i*laneH+laneH/2;
+    const x=70+procPos(process,h.no,t)*(W-170);
     drawHorse(ctx,x,y,h,t);
   });
+  const standings=procStandings(process,t);
+  window.__race2dStandings=standings;
+  return standings;
 }
 function drawHorse(ctx,x,y,h,t){
   const gallop=Math.sin(t*46+h.no*3)*5;
@@ -601,6 +642,6 @@ if(session){startPolling();poll();}
 render();
 window.__mp={get state(){return state},get session(){return session}};
 </script>
-<!-- 3D 由 head 中的 Race3DLoader 立即预加载（mobile-3d-fix-20261223b） -->
+<!-- 3D 由 head 中的 Race3DLoader 立即预加载（mobile-3d-fix-20261223b）；比赛进程 real-race-process-20261223c -->
 </body>
 </html>

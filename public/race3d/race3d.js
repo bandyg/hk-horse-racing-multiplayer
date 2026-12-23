@@ -1,7 +1,8 @@
 // 沙田赛日 · 3D 比赛画面（v3 样片标准接入版）
 // 服务器/游戏逻辑仍是唯一结算权威；本模块只是表现层：
-// 输入 horses + order（名次）+ durationMs，位置曲线由名次确定性生成，
-// 所有客户端看到同一名次。WebGL/加载失败时抛错，调用方回退 2D 动画。
+// 输入 horses + order（名次）+ process（共享比赛进程曲线）+ durationMs：
+// 马匹位置全程由 process 驱动，与 2D 动画同一数据源、排位先后完全一致；
+// 终点名次严格等于 order。WebGL/加载失败时抛错，调用方回退 2D 动画。
 // 步态：左领跑四拍落蹄（右后→左后→右前→左前）、悬空相四肢收拢、
 // 支撑蹄贴地匀速后移零滑步、相位由已跑距离推进。
 // 号布：黑布黄字贴肋部两侧、鞍压布上、肚带环腹、号码靠后避开骑师腿。
@@ -10,7 +11,8 @@
 import * as THREE from './vendor/three.module.js?v=20261223b';
 import { GLTFLoader } from './vendor/addons/loaders/GLTFLoader.js?v=20261223b';
 import { clone as skeletonClone } from './vendor/addons/utils/SkeletonUtils.js?v=20261223b';
-export const RACE3D_VERSION='20261223b';
+import { makeRaceProcess, processPosition, processSpeed, hashSeed } from './race-process.js?v=20261223c';
+export const RACE3D_VERSION='20261223c'; // real-race-process-20261223c
 
 const START_X = -66, STRIDE = 5.35;
 const TINTS = [0x9a6a42,0x7c4f2e,0x5f3d26,0x4a3423,0xa97a4e,0x6e452a,0x8a5a34,0x3c2a1c];
@@ -215,17 +217,9 @@ function buildTack(horse){
   g.add(jockey);
   return {group:g, jockey};
 }
-// 位置曲线：共同基线 + 名次间距渐显 + 衰减扰动（中段有来有回）。
-// 扰动在终点衰减为 0、间距 1.7m/名严格递增 → 冲线名次与 order 完全一致，
-// 且只依赖名次与马号，各客户端看到同一场比赛。
-const RACE_T = 12.448; // raceTime(1)
-function distFor(rank, i, rt){
-  const base = 12.4*(rt - 1.7*(1-Math.exp(-rt/1.7)));
-  const gap = rank*1.7*smooth(2,11.5,rt);
-  const wob = (2.2*Math.sin(rt*0.5+i*2.39) + 1.1*Math.sin(rt*1.0+i*5.1))
-    * (1-rt/RACE_T) * smooth(0.5,2.5,rt);
-  return base - gap + wob;
-}
+// 位置来自共享比赛进程 process（race-process.js）：归一化位置 0..1
+// 映射到赛道视觉长度；2D 动画读同一条曲线，排位先后全程一致。
+const FINISH_DIST = 133.5; // 冠军冲线时的视觉距离（米），与赛道终点柱对齐
 function hoofTarget(L, phi){
   const p=((phi-L.off)%1+1)%1;
   if(p<L.stance){
@@ -305,6 +299,10 @@ export function stopRace3D(){ if(current) current.stop(); }
 export async function playRace3D(container, opts){
   stopRace3D();
   const {horses:horseDefs, order, durationMs=7000, onTick, onDone, onProgress, reducedMotion=false} = opts;
+  const process = (opts.process && opts.process.positions) ? opts.process
+    : makeRaceProcess({horses:horseDefs, order,
+        seed:hashSeed(order.join('-'), horseDefs.map(h=>h.name).join('|')), dist:opts.dist||1400});
+  window.__race3dProcess = process;
   container.innerHTML='';
   container.style.position='relative';
   const loading=document.createElement('div');
@@ -412,7 +410,7 @@ export async function playRace3D(container, opts){
     horses.push({def,i,root,bones,hipsRestY:bones['hips'].position.y,
       legs:LEG_DEF.map(d=>({def:d})),tack:tack.group,jockey:tack.jockey,reins,
       laneZ:(i-3.5)*2.8,rank:order.indexOf(def.no),
-      phaseOff:i*0.37,dust,dpos,dn,seed:(i+1)*7919});
+      phaseOff:rand(process.seed+i*131.7),dust,dpos,dn,seed:(i+1)*7919});
   }
 
   const _v1=new THREE.Vector3(),_up=new THREE.Vector3(0,1,0);
@@ -430,18 +428,20 @@ export async function playRace3D(container, opts){
       r.mesh.scale.set(1,len,1);
     }
   }
-  // 显示时长映射到 v3 的 15s 时间轴（含冲线慢动作段），步态相位按距离推进不滑步
-  const raceTime=(t)=>{ const s=t*15; return s<10.6 ? s : 10.6+(s-10.6)*0.42; };
+  // 镜头组合随进程种子变化（每场不同机位），reduced-motion 固定侧面跟随
+  const shot = reducedMotion
+    ? {sideY:3.2,sideZ:13.5,frontAt:4.2,finishZ:10}
+    : {sideY:2.7+rand(process.seed*1.3)*1.1, sideZ:11.5+rand(process.seed*2.1)*3.5,
+       frontAt:3.6+rand(process.seed*3.7)*2.0, finishZ:8.5+rand(process.seed*5.3)*3.5};
   function setTime(t){
     t=THREE.MathUtils.clamp(t,0,1);
-    const rt=raceTime(t);
     let leaderX=-1e9; const standings=[];
     for(const h of horses){
-      const dist=distFor(h.rank,h.i,rt);
+      const dist=processPosition(process,h.def.no,t)*FINISH_DIST;
       const x=START_X+dist;
       leaderX=Math.max(leaderX,x); standings.push({h,x});
-      const speed=rt<0.05?0:(dist-distFor(h.rank,h.i,rt-0.1))/0.1;
-      const z=h.laneZ*(1-0.16*smooth(4,10,rt));
+      const speed=processSpeed(process,h.def.no,t)*12.4; // 归一化速度→步态强度
+      const z=h.laneZ*(1-0.16*smooth(0.3,0.75,t));
       h.root.position.set(x,0,z);
       const phi=dist/STRIDE+h.phaseOff;
       const g=smooth(0.3,4.5,speed);
@@ -453,7 +453,7 @@ export async function playRace3D(container, opts){
       h.jockey.rotation.z=Math.sin(phi*Math.PI*4+1.8)*0.035*g;
       updateReins(h);
       for(let k=0;k<h.dn;k++){
-        const life=((rt*1.6)+rand(h.seed+k))%1.0;
+        const life=((t*durationMs/1000*1.6)+rand(h.seed+k))%1.0;
         const back=life*(2.2+speed*0.16);
         h.dpos[k*3]=x-1.1-back;
         h.dpos[k*3+1]=0.12+life*(0.7+rand(h.seed+k*3)*0.9)*g;
@@ -467,16 +467,18 @@ export async function playRace3D(container, opts){
       `${k+1}. <span style="display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:5px;background:${cssHex(s.h.def.silk[0])}"></span>${s.h.def.no}号 ${s.h.def.name}`).join('<br>');
     const V3=(x,y,z)=>new THREE.Vector3(x,y,z);
     const s15=t*15;
-    let pos=V3(leaderX-4,3.2,13.5), look=V3(leaderX+6,1.6,-2);
-    const k1=reducedMotion?0:smooth(4.2,5.4,s15); // 减少动态效果：固定侧面跟随镜头，不切镜
+    let pos=V3(leaderX-4,shot.sideY,shot.sideZ), look=V3(leaderX+6,1.6,-2);
+    const k1=reducedMotion?0:smooth(shot.frontAt,shot.frontAt+1.2,s15); // 减少动态效果：固定侧面跟随镜头，不切镜
     pos.lerp(V3(leaderX+16,2.9,10.5),k1); look.lerp(V3(leaderX+1,1.6,0),k1);
-    const k2=reducedMotion?0:smooth(9.2,10.4,s15);
-    pos.lerp(V3(73,2.7,10),k2); look.lerp(V3(Math.min(leaderX+3,63),1.6,0),k2);
+    const k2=reducedMotion?0:smooth(0.80,0.94,t); // 领跑马接近终点才切终点机位，避免画面只剩空赛道
+    pos.lerp(V3(73,2.7,shot.finishZ),k2); look.lerp(V3(Math.min(leaderX+3,63),1.6,0),k2);
     camera.position.copy(pos); camera.lookAt(look);
     moon.position.set(leaderX-40,70,55);
     moon.target.position.set(leaderX,0,0);
     renderer.render(scene,camera);
-    return standings.map(s=>s.h.def.no);
+    const orderNow=standings.map(s=>s.h.def.no);
+    window.__race3dStandings=orderNow;
+    return orderNow;
   }
 
   let raf=null, done=false;
