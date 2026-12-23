@@ -196,6 +196,11 @@ let token=localStorage.getItem("hk-account-token")||null;
 let me=null, race=null, lastRaceHorses=[], lastRaceDist=1400, sel={type:"win",picks:[],stake:20};
 
 function showErr(msg){const e=$("#err");e.textContent=msg;e.hidden=!msg;if(msg)setTimeout(()=>e.hidden=true,6000);}
+function friendlyErr(e){const m=(e&&e.message)||String(e||"");
+  if(/Failed to fetch|NetworkError|Load failed|network/i.test(m))return "网络连接不稳定，请检查网络后重试";
+  if(/[\u4e00-\u9fff]/.test(m))return m;
+  return "出了点小问题，请重试";}
+window.addEventListener("unhandledrejection",ev=>{console.warn("未处理异常",ev.reason);showErr(friendlyErr(ev.reason));});
 function showOk(msg){const e=$("#ok");e.textContent=msg;e.hidden=!msg;if(msg)setTimeout(()=>e.hidden=true,6000);}
 async function api(path,body){
   const headers={"content-type":"application/json"};
@@ -241,7 +246,7 @@ $("#btn-otp").onclick=async()=>{
     const email=$("#email").value.trim();
     const d=await api("/api/auth/request-otp",{email});
     $("#otp-box").hidden=false; showOk(d.message);
-  }catch(e){showErr(e.message);}
+  }catch(e){showErr(friendlyErr(e));}
 };
 $("#btn-login").onclick=async()=>{
   try{
@@ -253,7 +258,7 @@ $("#btn-login").onclick=async()=>{
     token=d.token;localStorage.setItem("hk-account-token",token);
     race=null;setUser(d.user);showOk("登录成功，balance "+d.user.balance);
     loadBoard();loadMe();
-  }catch(e){showErr(e.message);}
+  }catch(e){showErr(friendlyErr(e));}
 };
 $("#btn-logout").onclick=async()=>{
   try{await api("/api/auth/logout",{});}catch(e){}
@@ -265,7 +270,7 @@ async function startRace(){
   try{
     const d=await api("/api/account/race/start",{});
     race=d.race;setUser(d.user);renderBet();
-  }catch(e){showErr(e.message);}
+  }catch(e){showErr(friendlyErr(e));}
 }
 $("#btn-start").onclick=startRace;
 $("#btn-next").onclick=()=>{$("#screen-result").hidden=true;startRace();};
@@ -355,7 +360,7 @@ $("#btn-bet").onclick=async()=>{
     loadBoard();
     await playRaceAnim(r.order,r.process);
     $("#screen-race").hidden=true;$("#screen-result").hidden=false;
-  }catch(e){showErr(e.message);$("#btn-bet").disabled=false;}
+  }catch(e){showErr(friendlyErr(e));$("#btn-bet").disabled=false;}
 };
 const reduced=matchMedia("(prefers-reduced-motion: reduce)").matches;
 let raceCtl=null;

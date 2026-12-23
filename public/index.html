@@ -122,7 +122,7 @@ window.Race3DLoader=(function(){
     <button id="btn-leave" data-testid="leave">退出房间</button>
   </div>
 </header>
-<div id="err" class="err" hidden></div>
+<div id="err" class="err" hidden><span id="err-text"></span> <button id="err-home" hidden style="min-height:36px;padding:6px 12px;margin-left:8px">回首页</button></div>
 
 <section id="screen-home" class="card">
   <p class="big">开个房间，朋友各自手机加入。</p>
@@ -229,11 +229,46 @@ const fmt=(n,d=2)=>Number(n).toFixed(d), pct=p=>fmt(p*100,1)+"%";
 const TYPE={win:"独赢",place:"位置",quinella:"连赢"};
 let session=null; // {roomCode,playerId,token}
 try{session=JSON.parse(localStorage.getItem("hk-racing-session")||"null");}catch(e){}
+if(session&&!(session.roomCode&&session.token)){session=null;localStorage.removeItem("hk-racing-session");}
 let state=null, serverOffset=0, pollTimer=null, leaving=false;
+/* roomcode-null-fix-20261223d：session 代次。退出/失效/换房时递增，
+   在途的轮询与操作响应回来时先核对代次，过期响应直接丢弃，
+   不再把已退出的房间 UI「复活」成 session=null 的僵尸界面。 */
+let sessionGen=0, pollInFlight=false;
 let sel={type:"win",picks:[],stake:20}, betRaceKey=null, animKey=null, animId=null;
 const reduced=matchMedia("(prefers-reduced-motion: reduce)").matches;
 
-function showErr(msg){const e=$("#err");e.textContent=msg;e.hidden=!msg;if(msg)setTimeout(()=>e.hidden=true,6000);}
+let errTimer=null;
+function showErr(msg,withHome){
+  const e=$("#err");$("#err-text").textContent=msg;e.hidden=!msg;
+  $("#err-home").hidden=!withHome;
+  clearTimeout(errTimer);
+  if(msg&&!withHome)errTimer=setTimeout(()=>e.hidden=true,6000);
+}
+/* 原始英文异常（如 Cannot read properties of null）永不直接弹给用户 */
+function friendlyErr(e){
+  const m=(e&&e.message)||String(e||"");
+  if(/Failed to fetch|NetworkError|Load failed|network/i.test(m))return "网络连接不稳定，请检查网络后重试";
+  if(/[\u4e00-\u9fff]/.test(m))return m;
+  return "出了点小问题，请重试；如果一直出现，请回首页重新进入房间";
+}
+window.addEventListener("error",ev=>{
+  console.warn("页面异常",ev.error||ev.message);
+  showErr("出了点小问题，当前房间可能已失效。",true);
+});
+window.addEventListener("unhandledrejection",ev=>{
+  console.warn("未处理异常",ev.reason);
+  showErr(friendlyErr(ev.reason),true);
+});
+function clearSessionToHome(msg){
+  sessionGen++;leaving=false;stopPolling();
+  session=null;localStorage.removeItem("hk-racing-session");
+  state=null;animKey=null;betRaceKey=null;
+  raceToken++;cancelAnimationFrame(animId);raceCtl=null;
+  render();
+  if(msg)showErr(msg);
+}
+$("#err-home").onclick=()=>clearSessionToHome("已回到首页，可以创建或加入新房间");
 function confirmDlg(msg){
   return new Promise(resolve=>{
     $("#modal-msg").textContent=msg;$("#modal").hidden=false;
@@ -243,7 +278,11 @@ function confirmDlg(msg){
   });
 }
 async function api(path,body){
-  const r=await fetch(path,body?{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(body)}:{});
+  const ctl=new AbortController();const to=setTimeout(()=>ctl.abort(),15000);
+  let r;
+  try{r=await fetch(path,{...(body?{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(body)}:{}),signal:ctl.signal});}
+  catch(e){throw new Error(e&&e.name==="AbortError"?"网络连接不稳定，请检查网络后重试":friendlyErr(e));}
+  finally{clearTimeout(to);}
   const data=await r.json().catch(()=>({}));
   if(!r.ok)throw new Error(data.error||("请求失败（"+r.status+"）"));
   return data;
@@ -258,17 +297,18 @@ function nickname(){
 $("#nickname").value=localStorage.getItem("hk-racing-nickname")||"";
 $("#btn-create").onclick=async()=>{
   try{const d=await api("/api/rooms",{nickname:nickname()});
-    session={roomCode:d.roomCode,playerId:d.playerId,token:d.token};saveSession();applyState(d.state);startPolling();
-  }catch(e){showErr(e.message);}
+    sessionGen++;session={roomCode:d.roomCode,playerId:d.playerId,token:d.token};saveSession();applyState(d.state);startPolling();
+  }catch(e){showErr(friendlyErr(e));}
 };
 $("#btn-join").onclick=async()=>{
   try{const code=$("#join-code").value.trim().toUpperCase();
     if(code.length!==5)throw new Error("房间码是 5 位");
     const d=await api("/api/rooms/"+code+"/join",{nickname:nickname()});
-    session={roomCode:d.roomCode,playerId:d.playerId,token:d.token};saveSession();applyState(d.state);startPolling();
-  }catch(e){showErr(e.message);}
+    sessionGen++;session={roomCode:d.roomCode,playerId:d.playerId,token:d.token};saveSession();applyState(d.state);startPolling();
+  }catch(e){showErr(friendlyErr(e));}
 };
 $("#btn-copy").onclick=async()=>{
+  if(!session){clearSessionToHome("房间已失效，请重新创建或加入房间");return;}
   const text="来玩《沙田赛日》多人赛马：打开 "+location.origin+" ，输入房间码 "+session.roomCode+" 加入。每人1000虚拟金币，5场，每场30秒下注！";
   try{await navigator.clipboard.writeText(text);$("#copy-msg").textContent="已复制，发给朋友吧";}
   catch(e){$("#copy-msg").textContent=text;}
@@ -277,38 +317,49 @@ $("#btn-start").onclick=()=>act("start");
 $("#btn-next").onclick=()=>act("next");
 $("#btn-rematch").onclick=()=>act("rematch");
 $("#btn-leave").onclick=async()=>{
+  if(!session){clearSessionToHome("房间已失效，请重新创建或加入房间");return;}
+  const sess=session;
   const mid=state&&state.phase!=="lobby"&&state.phase!=="final";
   if(!await confirmDlg(mid?"退出房间？本局你的成绩作废，其他人继续比赛。":"退出房间，回到首页？"))return;
-  leaving=true;
-  try{await api("/api/rooms/"+session.roomCode+"/leave",{token:session.token});}catch(e){}
-  leaving=false;
-  session=null;localStorage.removeItem("hk-racing-session");state=null;animKey=null;render();
-  showErr("已退出房间，可以创建或加入新房间");
+  if(session!==sess)return;
+  leaving=true;sessionGen++;stopPolling();
+  try{await api("/api/rooms/"+sess.roomCode+"/leave",{token:sess.token});}catch(e){}
+  clearSessionToHome("已退出房间，可以创建或加入新房间");
 };
 $("#btn-end").onclick=async()=>{
   if(await confirmDlg("结束本局？所有人回到房间大厅，金币重置为 1000。"))act("end");
 };
 async function act(action){
-  try{const d=await api("/api/rooms/"+session.roomCode+"/"+action,{token:session.token});applyState(d.state);}
-  catch(e){showErr(e.message);}
+  if(!session){clearSessionToHome("房间已失效，请重新创建或加入房间");return;}
+  const sess=session,gen=sessionGen;
+  try{const d=await api("/api/rooms/"+sess.roomCode+"/"+action,{token:sess.token});
+    if(gen===sessionGen&&session===sess)applyState(d.state);}
+  catch(e){if(gen===sessionGen)showErr(friendlyErr(e));}
 }
 function startPolling(){
   if(pollTimer)return;
   pollTimer=setInterval(poll,500);
 }
+function stopPolling(){
+  if(pollTimer){clearInterval(pollTimer);pollTimer=null;}
+}
 async function poll(){
-  if(!session)return;
+  if(!session||leaving||pollInFlight)return;
+  const sess=session,gen=sessionGen;
+  pollInFlight=true;
   try{
-    const d=await api("/api/rooms/"+session.roomCode+"/state?token="+encodeURIComponent(session.token));
+    const d=await api("/api/rooms/"+sess.roomCode+"/state?token="+encodeURIComponent(sess.token));
+    if(gen!==sessionGen||session!==sess||leaving)return;
     applyState(d.state);
   }catch(e){
-    if(!leaving&&/找不到这个房间|身份已失效/.test(e.message)){
-      session=null;localStorage.removeItem("hk-racing-session");state=null;render();
-      showErr(e.message+"，请重新创建或加入房间");
+    if(gen!==sessionGen||session!==sess||leaving)return;
+    if(/找不到这个房间|身份已失效/.test(e.message)){
+      clearSessionToHome(e.message+"，请重新创建或加入房间");
     }
-  }
+  }finally{pollInFlight=false;}
 }
 function applyState(s){
+  if(!s||!s.roomCode||!s.you)return;
   state=s;serverOffset=s.serverNow-Date.now();render();
 }
 function secondsLeft(){
@@ -441,11 +492,14 @@ function updateSummary(){
     (state.you.bet?"<br><span class='pos'>✅ 已下注，截止前可改。</span>":"");
 }
 $("#btn-bet").onclick=async()=>{
+  if(!session){clearSessionToHome("房间已失效，请重新创建或加入房间");return;}
+  const sess=session,gen=sessionGen;
   try{
-    const d=await api("/api/rooms/"+session.roomCode+"/bet",
-      {token:session.token,type:sel.type,picks:sel.picks,stake:sel.stake});
+    const d=await api("/api/rooms/"+sess.roomCode+"/bet",
+      {token:sess.token,type:sel.type,picks:sel.picks,stake:sel.stake});
+    if(gen!==sessionGen||session!==sess)return;
     applyState(d.state);updateSummary();
-  }catch(e){showErr(e.message);}
+  }catch(e){if(gen===sessionGen)showErr(friendlyErr(e));}
 };
 function renderRace(){
   const race=state.race;
@@ -516,13 +570,15 @@ function commentaryFor(horses,t,standings){
 let raceCtl=null, raceToken=0;
 $("#btn-skip").onclick=()=>{ if(raceCtl) raceCtl.skip(); };
 async function runRace(race,order,serverProcess){
+  if(!state)return;
   const token=++raceToken;
+  const roomCode=state.roomCode,raceIdx=state.raceIdx,raceSeconds=state.raceSeconds;
   const process=await ensureRaceProcess(race.horses,order,serverProcess,
-    [state.roomCode,state.raceIdx,order.join("-")],race.dist);
-  if(token!==raceToken)return;
+    [roomCode,raceIdx,order.join("-")],race.dist);
+  if(token!==raceToken||!state)return;
   let lastLine="";
-  const totalMs=Math.max(1500,(state.raceSeconds-0.6)*1000);
-  let dur=Math.min(totalMs,Math.max(600,(secondsLeft()??state.raceSeconds)*1000-400));
+  const totalMs=Math.max(1500,(raceSeconds-0.6)*1000);
+  let dur=Math.min(totalMs,Math.max(600,(secondsLeft()??raceSeconds)*1000-400));
   const onTick=(t,standings)=>{
     const line=commentaryFor(race.horses,t,standings||procStandings(process,t));
     if(line!==lastLine){lastLine=line;$("#commentary").textContent=line;}
@@ -537,10 +593,10 @@ async function runRace(race,order,serverProcess){
     const off=show3DLoading();
     let skipped=false;
     raceCtl={skip(){skipped=true;raceToken++;onDone();}}; // 加载中也能跳过
-    const waitMs=Math.max(0,Math.min(18000,(secondsLeft()??state.raceSeconds)*1000-1800));
+    const waitMs=Math.max(0,Math.min(18000,(secondsLeft()??raceSeconds)*1000-1800));
     const mod=await window.Race3DLoader.ensure(waitMs).finally(off);
     if(skipped||token!==raceToken)return;
-    dur=Math.max(1200,Math.min(totalMs,(secondsLeft()??state.raceSeconds)*1000-400));
+    dur=Math.max(1200,Math.min(totalMs,(secondsLeft()??raceSeconds)*1000-400));
     raceCtl=await mod.playRace3D($("#race3d"),{horses:race.horses,order,process,durationMs:dur,onTick,onDone,reducedMotion:reduced});
     return;
   }catch(e){ console.warn("3D 画面不可用，回退 2D",e); if(token===raceToken)fallbackNote(e); }
@@ -642,6 +698,6 @@ if(session){startPolling();poll();}
 render();
 window.__mp={get state(){return state},get session(){return session}};
 </script>
-<!-- 3D 由 head 中的 Race3DLoader 立即预加载（mobile-3d-fix-20261223b）；比赛进程 real-race-process-20261223c -->
+<!-- 3D 由 head 中的 Race3DLoader 立即预加载（mobile-3d-fix-20261223b）；比赛进程 real-race-process-20261223c；roomcode-null-fix-20261223d -->
 </body>
 </html>
