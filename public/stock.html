@@ -1,0 +1,357 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>炒股日 · 世界一个房</title>
+<style>
+:root{--bg:#0b1220;--card:#131c2e;--card2:#182338;--line:#26334d;--txt:#e8eef7;--mut:#93a3ba;--up:#f6465d;--dn:#2ebd85;--acc:#f0b90b;--btn:#1f6feb}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--txt);font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;font-size:14px}
+header{padding:10px 14px 6px;display:flex;flex-wrap:wrap;gap:8px;align-items:baseline}
+h1{font-size:20px;margin:0}.warn{color:var(--acc);font-weight:600}
+.clock{margin-left:auto;color:var(--mut);font-variant-numeric:tabular-nums}.clock b{color:var(--txt)}
+#ticker{background:#0e1626;border-top:1px solid var(--line);border-bottom:1px solid var(--line);padding:6px 14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:#ffd970}
+main{display:grid;grid-template-columns:300px 1fr 330px;gap:10px;padding:10px 14px;max-width:1500px;margin:auto}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:10px}
+.card h2{font-size:14px;margin:0 0 8px;color:var(--mut);font-weight:600}
+#stockList{max-height:560px;overflow:auto}
+.srow{display:grid;grid-template-columns:1fr auto auto;gap:8px;padding:6px;border-radius:6px;cursor:pointer;align-items:center}
+.srow:hover{background:var(--card2)}.srow.sel{background:#22345a}
+.srow .nm{font-weight:600}.srow .cd{color:var(--mut);font-size:11px}
+.srow .pr{font-variant-numeric:tabular-nums;text-align:right}
+.chg{font-variant-numeric:tabular-nums;text-align:right;min-width:58px}
+.up{color:var(--up)}.dn{color:var(--dn)}
+canvas{width:100%;display:block}#chart{height:320px}
+.big{font-size:26px;font-weight:700;font-variant-numeric:tabular-nums}
+.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+button{background:var(--btn);color:#fff;border:0;border-radius:7px;padding:8px 14px;cursor:pointer;font-size:14px}
+button:disabled{opacity:.45;cursor:not-allowed}
+button.buy{background:var(--up)}button.sell{background:var(--dn)}
+button.ghost{background:var(--card2);color:var(--txt);border:1px solid var(--line)}
+button.tab{background:var(--card2);color:var(--mut);border:1px solid var(--line);padding:6px 12px}
+button.tab.on{color:#fff;background:var(--btn)}
+input{background:#0e1626;color:var(--txt);border:1px solid var(--line);border-radius:7px;padding:8px;font-size:14px}
+input[type=number]{width:110px}
+table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}
+th,td{padding:5px 4px;text-align:right;border-bottom:1px solid #1d2942}
+th:first-child,td:first-child{text-align:left}th{color:var(--mut);font-weight:500;font-size:12px}
+.kv{display:grid;grid-template-columns:1fr auto;gap:4px 10px;font-variant-numeric:tabular-nums}
+.kv .k{color:var(--mut)}
+#newsList{max-height:180px;overflow:auto;color:#c9d6ea}
+#newsList div{padding:4px 0;border-bottom:1px dashed #1d2942}
+#newsList .t{color:var(--mut);margin-right:6px;font-variant-numeric:tabular-nums}
+#msg{min-height:20px;color:#ffd970}
+.rank-me{background:#22345a}.mut{color:var(--mut)}
+#inviteBox{word-break:break-all;background:#0e1626;border:1px dashed var(--line);border-radius:7px;padding:8px;margin-top:6px}
+footer{padding:8px 14px 20px;color:var(--mut);text-align:center}
+@media(max-width:980px){main{grid-template-columns:1fr}#stockList{max-height:300px}#chart{height:240px}.clock{margin-left:0}}
+</style>
+</head>
+<body>
+<header>
+  <h1>📈 炒股日</h1>
+  <span class="warn">虚构市场 · 虚拟资金 · 不是投资建议</span>
+  <span class="clock" id="clock">连接市场中…</span>
+</header>
+<div id="ticker">市场新闻加载中…</div>
+<main>
+  <section class="card">
+    <h2>股票列表（世界一个房，所有人同一市场）· <span id="mktIdx"></span></h2>
+    <div id="stockList"></div>
+  </section>
+  <section>
+    <div class="card">
+      <div class="row"><span class="big" id="selName">—</span><span id="selPrice" class="big"></span><span id="selChg"></span></div>
+      <div id="selMeta" class="mut" style="margin:4px 0"></div>
+      <canvas id="chart"></canvas>
+      <div class="row" style="margin-top:8px">
+        <label>股数 <input type="number" id="qty" value="100" min="1" step="100"></label>
+        <button class="ghost" data-q="100">100</button><button class="ghost" data-q="500">500</button><button class="ghost" data-q="1000">1000</button>
+        <button class="ghost" id="qMax">全仓买</button><button class="ghost" id="qAll">全部卖</button>
+      </div>
+      <div class="row" style="margin-top:8px">
+        <button class="buy" id="btnBuy">买入</button>
+        <button class="sell" id="btnSell">卖出</button>
+        <span id="tradeHint" class="mut"></span>
+      </div>
+      <div id="msg"></div>
+    </div>
+    <div class="card" style="margin-top:10px"><h2>市场新闻</h2><div id="newsList"></div></div>
+  </section>
+  <section>
+    <div class="card">
+      <h2>我的账户 <span id="acctMode" class="mut"></span></h2>
+      <div id="authBox">
+        <div class="row">
+          <input id="email" type="email" placeholder="邮箱登录/注册" style="flex:1;min-width:150px">
+          <button class="ghost" id="btnOtp">发验证码</button>
+        </div>
+        <div class="row" style="margin-top:6px">
+          <input id="otp" inputmode="numeric" placeholder="6位验证码" maxlength="6" style="width:110px">
+          <input id="nick" placeholder="新账号昵称" maxlength="12" style="width:120px">
+          <button id="btnLogin">登录</button>
+        </div>
+        <div class="mut" style="margin-top:6px">游客可直接玩（资产存本机）；注册后资产持久保存上榜，游客资产衔接为起点（上限 120,000 防刷）。与《沙田赛日》共用账号。</div>
+      </div>
+      <div id="userBox" style="display:none">
+        <div class="row"><b id="userName"></b><button class="ghost" id="btnLogout">退出登录</button></div>
+      </div>
+      <div class="kv" style="margin-top:10px">
+        <span class="k">总资产</span><b id="eq">—</b>
+        <span class="k">可用现金</span><span id="cash">—</span>
+        <span class="k">持仓市值</span><span id="mv">—</span>
+        <span class="k">本赛季收益</span><span id="seasonRet">—</span>
+        <span class="k">破产次数</span><span id="bankr">0</span>
+      </div>
+      <h2 style="margin-top:10px">持仓</h2>
+      <table><thead><tr><th>股票</th><th>股数</th><th>成本</th><th>现价</th><th>盈亏</th></tr></thead><tbody id="holdBody"></tbody></table>
+    </div>
+    <div class="card" style="margin-top:10px">
+      <h2>好友邀请</h2>
+      <div id="inviteInfo" class="mut">登录后生成你的邀请链接：好友通过链接注册，双方各得 5,000 虚拟金（每人最多奖励 20 位好友）。</div>
+      <div id="inviteBox" style="display:none"></div>
+      <div class="row" style="margin-top:6px"><button class="ghost" id="btnCopyInvite" style="display:none">复制邀请链接</button></div>
+    </div>
+    <div class="card" style="margin-top:10px">
+      <div class="row"><h2 style="margin:0">排行榜</h2>
+        <button class="tab on" id="tabTotal">总榜</button>
+        <button class="tab" id="tabSeason">赛季榜</button>
+        <span class="mut" id="seasonLabel"></span></div>
+      <table><thead><tr><th># 昵称</th><th>总资产</th><th>赛季收益</th></tr></thead><tbody id="rankBody"></tbody></table>
+      <div class="mut" style="margin-top:6px">总榜按总资产；赛季榜按本周收益率（周一重置起点）。🤖 为 AI 散户陪跑。</div>
+    </div>
+  </section>
+</main>
+<footer>虚构公司与虚构行情 · 虚拟资金 100,000 起步 · 市场加速：真实 1 秒 = 交易 1 分钟，5 分钟一个交易日 · 不是投资建议 · <a href="/" style="color:var(--mut)">《沙田赛日》</a></footer>
+<script>
+"use strict";
+/* 炒股日线上版 stock-online-20261224：服务端权威市场，世界一个房 */
+const $=id=>document.getElementById(id);
+const fmt=n=>Math.round(n).toLocaleString("zh-CN");
+const fmt2=n=>(+n).toFixed(2);
+const params=new URLSearchParams(location.search);
+const inviteFromLink=params.get("invite")||"";
+let token=localStorage.getItem("hk-account-token")||null;
+let market=null,sel=0,rankType="total",myAccount=null,myInvite=null,myNickname=null;
+const START_CASH=100000,FEE=0.0005;
+/* 游客账户（本机） */
+const GUEST_KEY="stockday.guest.v1";
+function loadGuest(){try{const g=JSON.parse(localStorage.getItem(GUEST_KEY));
+  if(g&&typeof g.cash==="number")return g}catch(e){}
+  return{cash:START_CASH,holdings:{},bankruptcies:0}}
+let guest=loadGuest();
+function saveGuest(){try{localStorage.setItem(GUEST_KEY,JSON.stringify(guest))}catch(e){}}
+function msg(s){$("msg").textContent=s}
+async function api(path,body){
+  const headers={"content-type":"application/json"};
+  if(token)headers.authorization="Bearer "+token;
+  const r=await fetch(path,body?{method:"POST",headers,body:JSON.stringify(body)}:{headers});
+  const d=await r.json().catch(()=>({}));
+  if(!r.ok)throw new Error(d.error||("请求失败 "+r.status));
+  return d;
+}
+function priceOf(code){const s=market.stocks.find(x=>x.code===code);return s?s.price:0}
+function guestEquity(){let mv=0;for(const c in guest.holdings)mv+=guest.holdings[c].shares*priceOf(c);
+  return{cash:guest.cash,mv,eq:guest.cash+mv}}
+function curAccountView(){
+  if(token&&myAccount)return{cash:myAccount.cash,mv:myAccount.mv,eq:myAccount.equity,
+    holdings:myAccount.holdings,bankruptcies:myAccount.bankruptcies,
+    seasonRet:myAccount.season?myAccount.season.ret:null};
+  const g=guestEquity();
+  return{cash:g.cash,mv:g.mv,eq:g.eq,bankruptcies:guest.bankruptcies,seasonRet:null,
+    holdings:Object.entries(guest.holdings).filter(([,h])=>h.shares>0).map(([code,h])=>{
+      const s=market.stocks.find(x=>x.code===code);
+      return{code,name:s?s.name:code,shares:h.shares,cost:h.cost,price:priceOf(code),
+        pnl:(priceOf(code)-h.cost)*h.shares}})};
+}
+function renderClock(){
+  if(!market)return;
+  $("clock").innerHTML=`今日种子 <b>${market.seed}</b> · 第 <b>${market.cycle+1}</b> 个交易日 · <b>${market.clock}</b> ${market.phase}`+(market.tradeable?"":"（不可交易）");
+  const idx=market.stocks.reduce((a,s)=>a+s.chg,0)/market.stocks.length*100;
+  $("mktIdx").innerHTML=`市场均涨 <span class="${idx>=0?"up":"dn"}">${idx>=0?"+":""}${idx.toFixed(2)}%</span>`;
+  $("seasonLabel").textContent=market.seasonId||"";
+}
+function renderList(){
+  if(!market)return;
+  $("stockList").innerHTML=market.stocks.map((s,i)=>{
+    const c=s.chg*100;
+    return`<div class="srow ${i===sel?"sel":""}" data-i="${i}"><span><span class="nm">${s.name}</span> <span class="cd">${s.code}·${market.sectors[s.sector]}</span></span><span class="pr">${fmt2(s.price)}</span><span class="chg ${c>=0?"up":"dn"}">${c>=0?"+":""}${c.toFixed(2)}%</span></div>`;
+  }).join("");
+  document.querySelectorAll(".srow").forEach(el=>el.onclick=()=>{sel=+el.dataset.i;renderAll()});
+}
+function renderSel(){
+  if(!market)return;
+  const s=market.stocks[sel],c=s.chg*100;
+  $("selName").textContent=`${s.name} ${s.code}`;
+  $("selPrice").textContent=fmt2(s.price);$("selPrice").className="big "+(c>=0?"up":"dn");
+  $("selChg").innerHTML=`<span class="${c>=0?"up":"dn"}">${c>=0?"+":""}${c.toFixed(2)}%</span>`;
+  $("selMeta").textContent=`${market.sectors[s.sector]}板块 · 今开 ${fmt2(s.open)} · 涨跌停 ±15% · 手续费 0.05%`;
+  $("btnBuy").disabled=$("btnSell").disabled=!market.tradeable;
+  $("tradeHint").textContent=market.tradeable?"":market.phase+"，开盘后可交易";
+}
+function drawChart(){
+  if(!market)return;
+  const cv=$("chart"),dpr=devicePixelRatio||1,W=cv.clientWidth,H=cv.clientHeight;
+  if(!W||!H)return;cv.width=W*dpr;cv.height=H*dpr;
+  const x=cv.getContext("2d");x.scale(dpr,dpr);x.clearRect(0,0,W,H);
+  const s=market.stocks[sel],prices=s.series,open=s.open,upto=prices.length-1;
+  let hi=-1e9,lo=1e9;for(const p of prices){hi=Math.max(hi,p);lo=Math.min(lo,p)}
+  const pad=(hi-lo)*0.12+0.01;hi+=pad;lo-=pad;
+  const X=t=>40+(W-50)*t/299,Y=p=>8+(H-36)*(1-(p-lo)/(hi-lo));
+  x.strokeStyle="#26334d";x.fillStyle="#93a3ba";x.font="11px sans-serif";
+  for(let g=0;g<=4;g++){const p=lo+(hi-lo)*g/4;x.beginPath();x.moveTo(40,Y(p));x.lineTo(W-10,Y(p));x.stroke();x.fillText(fmt2(p),2,Y(p)+3)}
+  x.setLineDash([4,4]);x.strokeStyle="#5a6c8a";x.beginPath();x.moveTo(40,Y(open));x.lineTo(W-10,Y(open));x.stroke();x.setLineDash([]);
+  const bw=Math.max(2,(W-50)/300*5*0.7);
+  for(let t0=0;t0<=upto;t0+=5){
+    const t1=Math.min(t0+4,upto);let h=-1e9,l=1e9;
+    for(let t=t0;t<=t1;t++){h=Math.max(h,prices[t]);l=Math.min(l,prices[t])}
+    const o=prices[t0],c=prices[t1],col=c>=o?"#f6465d":"#2ebd85";
+    x.strokeStyle=col;x.fillStyle=col;
+    x.beginPath();x.moveTo(X(t0+2),Y(h));x.lineTo(X(t0+2),Y(l));x.stroke();
+    x.fillRect(X(t0+2)-bw/2,Y(Math.max(o,c)),bw,Math.max(1,Math.abs(Y(o)-Y(c))));
+  }
+  x.strokeStyle="#f0b90b";x.lineWidth=1.4;x.beginPath();
+  prices.forEach((p,t)=>{const px=X(t),py=Y(p);t?x.lineTo(px,py):x.moveTo(px,py)});
+  x.stroke();x.lineWidth=1;
+  x.fillStyle="#93a3ba";x.fillText("09:30",40,H-6);x.fillText("11:30 午休",X(130),H-6);x.fillText("15:00",W-42,H-6);
+}
+function renderAcct(){
+  if(!market)return;
+  const a=curAccountView();
+  $("acctMode").textContent=token?(myNickname?"（"+myNickname+"）":""):"（游客，资产存本机）";
+  $("eq").textContent=fmt(a.eq);$("cash").textContent=fmt(a.cash);$("mv").textContent=fmt(a.mv);
+  $("seasonRet").innerHTML=a.seasonRet===null?"—":
+    `<span class="${a.seasonRet>=0?"up":"dn"}">${a.seasonRet>=0?"+":""}${(a.seasonRet*100).toFixed(2)}%</span>`;
+  $("bankr").textContent=a.bankruptcies||0;
+  $("holdBody").innerHTML=a.holdings.length?a.holdings.map(h=>
+    `<tr><td>${h.name}</td><td>${h.shares}</td><td>${fmt2(h.cost)}</td><td>${fmt2(h.price)}</td><td class="${h.pnl>=0?"up":"dn"}">${h.pnl>=0?"+":""}${fmt(h.pnl)}</td></tr>`).join("")
+    :`<tr><td colspan="5" style="text-align:left;color:var(--mut)">暂无持仓，选一只股票买入吧</td></tr>`;
+  $("authBox").style.display=token?"none":"";
+  $("userBox").style.display=token?"":"none";
+  if(token)$("userName").textContent=myNickname||"已登录";
+  if(token&&myInvite&&myInvite.code){
+    const link=location.origin+"/stock?invite="+myInvite.code;
+    $("inviteInfo").textContent=`已邀请 ${myInvite.count}/${myInvite.maxInvites} 位好友，每位双方各得 ${fmt(myInvite.bonusPerInvite)} 虚拟金。把链接发给朋友：`;
+    $("inviteBox").style.display="";$("inviteBox").textContent=link;
+    $("btnCopyInvite").style.display="";
+  }
+}
+function renderNews(){
+  if(!market)return;
+  const ev=market.events;
+  $("newsList").innerHTML=ev.length?ev.slice().reverse().map(e=>
+    `<div><span class="t">${e.clock}</span>${e.text}</div>`).join(""):"<div>暂无新闻，市场平静。</div>";
+  const last=ev[ev.length-1];
+  $("ticker").textContent=last?`📰 ${last.clock} ${last.text}`:"📰 市场运行中，等待新闻…";
+}
+async function renderRank(){
+  try{
+    const d=await api("/api/stock/leaderboard?type="+rankType);
+    $("rankBody").innerHTML=d.leaderboard.map(r=>{
+      const ret=r.seasonRet*100,me=myNickname&&r.nickname===myNickname;
+      return`<tr class="${me?"rank-me":""}"><td>${r.rank}. ${r.nickname}${r.title?" · "+r.title:""}${me?"（我）":""}</td><td>${fmt(r.equity)}</td><td class="${ret>=0?"up":"dn"}">${ret>=0?"+":""}${ret.toFixed(2)}%</td></tr>`;
+    }).join("");
+  }catch(e){/* 榜单失败不打断行情 */}
+}
+function renderAll(){renderClock();renderList();renderSel();drawChart();renderAcct();renderNews()}
+async function refreshMarket(){
+  try{market=await api("/api/stock/market");renderAll();
+    if(!token)checkGuestBankrupt();
+  }catch(e){$("clock").textContent="市场连接失败，重试中…"}
+}
+async function refreshMe(){
+  if(!token)return;
+  try{
+    const d=await api("/api/stock/me");
+    myNickname=d.user.nickname;myInvite=d.invite;
+    if(!d.account){ // 首次进炒股：游客资产衔接（上限服务端校验）
+      const g=market?guestEquity().eq:START_CASH;
+      const init=await api("/api/stock/init",{guestEquity:Math.round(g)});
+      myAccount=init.account;
+      msg("🎉 炒股账户已开通，资产已持久保存并上榜");
+    }else myAccount=d.account;
+    renderAll();
+  }catch(e){
+    if(/登录/.test(e.message)){token=null;localStorage.removeItem("hk-account-token");myAccount=null;renderAll()}
+  }
+}
+function checkGuestBankrupt(){
+  if(guestEquity().eq<1000){guest.cash=START_CASH;guest.holdings={};guest.bankruptcies++;
+    saveGuest();msg("💥 资产跌破 1000，破产重置为 100,000");renderAll()}
+}
+async function trade(side){
+  if(!market||!market.tradeable){msg((market?market.phase:"")+"，不能交易");return}
+  const qty=Math.floor(+$("qty").value);
+  if(!qty||qty<=0){msg("股数要大于 0");return}
+  const s=market.stocks[sel];
+  if(token){
+    try{
+      const d=await api("/api/stock/trade",{code:s.code,side,qty});
+      myAccount=d.account;
+      msg(`✅ ${side==="buy"?"买入":"卖出"} ${s.name} ${qty} 股 @ ${fmt2(d.trade.price)}，手续费 ${fmt(d.trade.fee)}`);
+      renderAll();renderRank();
+    }catch(e){msg(e.message)}
+    return;
+  }
+  const p=s.price,amount=p*qty,fee=Math.max(1,amount*FEE);
+  if(side==="buy"){
+    if(amount+fee>guest.cash){msg(`现金不够：需 ${fmt(amount+fee)}，只有 ${fmt(guest.cash)}`);return}
+    guest.cash-=amount+fee;
+    const h=guest.holdings[s.code]||{shares:0,cost:0};
+    h.cost=(h.cost*h.shares+amount+fee)/(h.shares+qty);h.shares+=qty;
+    guest.holdings[s.code]=h;
+    msg(`✅ 买入 ${s.name} ${qty} 股 @ ${fmt2(p)}（游客）`);
+  }else{
+    const h=guest.holdings[s.code];
+    if(!h||h.shares<qty){msg(`持仓不够：只有 ${h?h.shares:0} 股`);return}
+    guest.cash+=amount-fee;h.shares-=qty;
+    if(h.shares===0)delete guest.holdings[s.code];
+    msg(`✅ 卖出 ${s.name} ${qty} 股 @ ${fmt2(p)}（游客）`);
+  }
+  saveGuest();renderAll();checkGuestBankrupt();
+}
+$("btnBuy").onclick=()=>trade("buy");
+$("btnSell").onclick=()=>trade("sell");
+document.querySelectorAll("[data-q]").forEach(b=>b.onclick=()=>$("qty").value=b.dataset.q);
+$("qMax").onclick=()=>{if(!market)return;const a=curAccountView();
+  $("qty").value=Math.max(0,Math.floor(a.cash/(market.stocks[sel].price*(1+FEE))))};
+$("qAll").onclick=()=>{if(!market)return;const a=curAccountView();
+  const h=a.holdings.find(x=>x.code===market.stocks[sel].code);$("qty").value=h?h.shares:0};
+$("tabTotal").onclick=()=>{rankType="total";$("tabTotal").className="tab on";$("tabSeason").className="tab";renderRank()};
+$("tabSeason").onclick=()=>{rankType="season";$("tabSeason").className="tab on";$("tabTotal").className="tab";renderRank()};
+$("btnOtp").onclick=async()=>{
+  const email=$("email").value.trim();if(!email){msg("先填邮箱");return}
+  try{const d=await api("/api/auth/request-otp",{email});msg(d.message||"验证码已发送")}
+  catch(e){msg(e.message)}
+};
+$("btnLogin").onclick=async()=>{
+  const email=$("email").value.trim(),code=$("otp").value.trim(),nickname=$("nick").value.trim();
+  if(!email||!code){msg("填邮箱和验证码");return}
+  try{
+    const d=await api("/api/auth/verify-otp",{email,code,nickname:nickname||undefined,
+      invite:inviteFromLink||undefined});
+    if(d.needNickname){msg("新账号：填个昵称再点登录");$("nick").focus();return}
+    token=d.token;localStorage.setItem("hk-account-token",token);
+    myNickname=d.user.nickname;msg("欢迎，"+myNickname);
+    await refreshMe();renderRank();
+  }catch(e){msg(e.message)}
+};
+$("btnLogout").onclick=async()=>{
+  try{await api("/api/auth/logout",{})}catch(e){}
+  token=null;myAccount=null;myInvite=null;myNickname=null;
+  localStorage.removeItem("hk-account-token");renderAll();msg("已退出，回到游客模式");
+};
+$("btnCopyInvite").onclick=async()=>{
+  const link=$("inviteBox").textContent;
+  try{await navigator.clipboard.writeText(link);msg("邀请链接已复制，发给朋友吧")}
+  catch(e){msg("复制失败，手动复制链接："+link)}
+};
+if(inviteFromLink)msg("🎁 你通过好友邀请来到炒股日：注册后双方各得 5,000 虚拟金");
+(async()=>{await refreshMarket();await refreshMe();renderRank()})();
+setInterval(refreshMarket,1000);
+setInterval(()=>{renderRank();if(token)refreshMe()},15000);
+addEventListener("resize",renderAll);
+window.__stock={state:()=>({market,token:!!token,myAccount,guest})};
+</script>
+</body>
+</html>

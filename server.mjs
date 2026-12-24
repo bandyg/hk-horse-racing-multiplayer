@@ -319,7 +319,8 @@ const OTP_MAX_ATTEMPTS = 5;
 const OTP_RESEND_COOLDOWN_MS = 60 * 1000;
 const OTP_MAX_SENDS_PER_HOUR = 5;
 const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
-const BANKRUPT_BELOW = 10; // balance < 10 => bankrupt, reset to START_BALANCE
+const BANKRUPT_BELOW = 10;
+const INVITE_BONUS_EARLY = 5000; // 见下方炒股日 INVITE_BONUS（同值） // balance < 10 => bankrupt, reset to START_BALANCE
 const DEV_ENDPOINTS = process.env.ENABLE_DEV_ENDPOINTS === "1" && !MONGODB_URI;
 
 const sha256 = s => createHash("sha256").update(s).digest("hex");
@@ -357,6 +358,7 @@ function mongoAdapter(uri) {
       otps: db.collection("otp_codes"),
       sessions: db.collection("sessions"),
       races: db.collection("account_races"),
+      stock: db.collection("stock_accounts"),
     };
     await Promise.all([
       cols.users.createIndex({ email: 1 }, { unique: true }),
@@ -370,6 +372,8 @@ function mongoAdapter(uri) {
       cols.races.createIndex({ user_id: 1 },
         { unique: true, partialFilterExpression: { status: "open" } }),
       cols.races.createIndex({ user_id: 1, created_at: -1 }),
+      cols.stock.createIndex({ user_id: 1 }, { unique: true }),
+      cols.users.createIndex({ invite_code: 1 }, { unique: true, sparse: true }),
     ]);
     return cols;
   }
@@ -412,7 +416,9 @@ function mongoAdapter(uri) {
       try {
         await c.users.insertOne({ _id: u.id, email: u.email, nickname: u.nickname,
           balance: START_BALANCE, peak: START_BALANCE, total_races: 0,
-          bankruptcies: 0, created_at: new Date() });
+          bankruptcies: 0, created_at: new Date(),
+          invite_code: u.invite_code || null, invite_count: 0,
+          invited_by: null, invite_bonus_pending: 0 });
       } catch (e) {
         if (e.code !== 11000) throw e; // lost a parallel registration; reuse winner
       }
@@ -472,12 +478,40 @@ function mongoAdapter(uri) {
       const c = await connect();
       await c.users.updateOne({ _id: userId }, { $set: { balance } });
     },
+    // ----- 炒股日 stock_accounts -----
+    async getStockAccount(userId) {
+      const c = await connect();
+      return strip(await c.stock.findOne({ user_id: userId }));
+    },
+    async putStockAccount(doc) {
+      const c = await connect();
+      const { _id, ...rest } = doc;
+      await c.stock.replaceOne({ user_id: doc.user_id },
+        { ...rest, updated_at: new Date() }, { upsert: true });
+    },
+    async allStockAccounts(limit) {
+      const c = await connect();
+      const rows = await c.stock.find({}).limit(limit).toArray();
+      return rows.map(strip);
+    },
+    async getUserByInviteCode(code) {
+      const c = await connect();
+      return asUser(await c.users.findOne({ invite_code: code }));
+    },
+    async updateUserFields(userId, set, inc) {
+      const c = await connect();
+      const upd = {};
+      if (set && Object.keys(set).length) upd.$set = set;
+      if (inc && Object.keys(inc).length) upd.$inc = inc;
+      if (Object.keys(upd).length) await c.users.updateOne({ _id: userId }, upd);
+      return this.getUserById(userId);
+    },
   };
 }
 
 function memoryAdapter() {
   const users = new Map(), byEmail = new Map(), otps = new Map(),
-    sessions = new Map(), races = new Map();
+    sessions = new Map(), races = new Map(), stock = new Map();
   const clone = o => o ? JSON.parse(JSON.stringify(o)) : o;
   return {
     kind: "memory",
@@ -489,7 +523,8 @@ function memoryAdapter() {
     async getUserByEmail(email) { return clone(users.get(byEmail.get(email))) || null; },
     async getUserById(id) { return clone(users.get(id)) || null; },
     async createUser(u) {
-      const user = { ...u, balance: START_BALANCE, peak: START_BALANCE, total_races: 0, bankruptcies: 0 };
+      const user = { ...u, balance: START_BALANCE, peak: START_BALANCE, total_races: 0, bankruptcies: 0,
+        invite_code: u.invite_code || null, invite_count: 0, invited_by: null, invite_bonus_pending: 0 };
       users.set(u.id, user); byEmail.set(u.email, u.id);
       return clone(user);
     },
@@ -519,6 +554,19 @@ function memoryAdapter() {
         .slice(0, limit);
     },
     async devSetBalance(userId, balance) { const u = users.get(userId); if (u) u.balance = balance; },
+    async getStockAccount(userId) { return clone(stock.get(userId)) || null; },
+    async putStockAccount(doc) { stock.set(doc.user_id, clone(doc)); },
+    async allStockAccounts(limit) { return [...stock.values()].map(clone).slice(0, limit); },
+    async getUserByInviteCode(code) {
+      for (const u of users.values()) if (u.invite_code === code) return clone(u);
+      return null;
+    },
+    async updateUserFields(userId, set, inc) {
+      const u = users.get(userId); if (!u) return null;
+      if (set) Object.assign(u, set);
+      if (inc) for (const k in inc) u[k] = (u[k] || 0) + inc[k];
+      return clone(u);
+    },
   };
 }
 
@@ -647,7 +695,18 @@ async function handleAccountApi(req, res, url, parts) {
         sendJson(res, 200, { needNickname: true, message: "新账号，请设置昵称后再次提交" });
         return true;
       }
-      user = await db.createUser({ id: randomUUID(), email, nickname: cleanNickname(body.nickname) });
+      user = await db.createUser({ id: randomUUID(), email, nickname: cleanNickname(body.nickname),
+        invite_code: randomBytes(4).toString("hex") });
+      // 好友邀请：新用户带邀请码注册，双方各得虚拟金（进炒股账户时发放）
+      const inviteCode = String(body.invite ?? "").trim().toLowerCase();
+      if (/^[0-9a-f]{8}$/.test(inviteCode)) {
+        const inviter = await db.getUserByInviteCode(inviteCode).catch(() => null);
+        if (inviter && inviter.id !== user.id && (inviter.invite_count || 0) < INVITE_MAX) {
+          await db.updateUserFields(user.id, { invited_by: inviter.id }, { invite_bonus_pending: INVITE_BONUS });
+          await db.updateUserFields(inviter.id, {}, { invite_count: 1, invite_bonus_pending: INVITE_BONUS });
+          user = await db.getUserById(user.id);
+        }
+      }
     }
     await db.deleteOtp(email);
     const token = randomBytes(32).toString("base64url");
@@ -749,10 +808,326 @@ async function handleAccountApi(req, res, url, parts) {
   throw httpErr(404, "找不到这个接口");
 }
 
+// ---------- 炒股日：世界一个房（单一全球虚构市场） ----------
+// 市场进程 = 种子(日期) + 服务器时间 的纯函数：冷启动/重启不丢市场，
+// 所有人同一时刻同一价格。交易服务端校验，客户端不能改价。
+const INVITE_BONUS = INVITE_BONUS_EARLY;
+const INVITE_MAX = 20;          // 每人最多邀请奖励 20 人（防刷）
+const STOCK_START_CASH = 100000;
+const STOCK_GUEST_CARRY_CAP = 120000; // 游客转注册资产衔接上限（防刷）
+const STOCK_FEE = 0.0005;
+const STOCK_DAY_TICKS = 300;    // 真实1秒=交易1分钟，5分钟一交易日
+let stockTimeOffsetMs = 0;      // 仅 dev 测试调整时钟
+
+const STOCK_SECTORS = ["科技","新能源","医药","消费","金融","制造"];
+const STOCK_DEFS = [
+ ["LX01","星澜半导",0,86],["LX02","云栖智能",0,64],["LX03","量子织网",0,42],["LX04","深蓝算力",0,118],
+ ["NY01","曜阳储能",1,38],["NY02","风屿电力",1,22],["NY03","氢澜动力",1,27],["NY04","极光电池",1,55],
+ ["YY01","仁心制药",2,47],["YY02","青囊生物",2,73],["YY03","安澜医疗",2,31],["YY04","回春堂",2,18],
+ ["XF01","满堂红餐饮",3,26],["XF02","山外山茶业",3,15],["XF03","锦鲤零售",3,34],["XF04","夜航船酒业",3,92],
+ ["JR01","澜江银行",4,12],["JR02","恒岳保险",4,44],["JR03","金桥证券",4,19],["JR04","丰年信托",4,28],
+ ["ZZ01","重山重工",5,21],["ZZ02","天工精机",5,58],["ZZ03","远航船舶",5,16],["ZZ04","星尘材料",5,39]
+];
+function stockHash(s){let h=2166136261;for(let i=0;i<s.length;i++){h^=s.charCodeAt(i);h=Math.imul(h,16777619)}return h>>>0}
+function stockGauss(rng){let u=0,v=0;while(!u)u=rng();while(!v)v=rng();return Math.sqrt(-2*Math.log(u))*Math.cos(2*Math.PI*v)}
+const STOCKS = STOCK_DEFS.map(a=>{const r=mulberry32(stockHash("stock"+a[0]));
+  return {code:a[0],name:a[1],sector:a[2],init:a[3],beta:0.7+r()*0.9,
+    vol:0.0009+r()*0.0013,quality:(r()-0.46)*0.00006,phase:r()*6.28}});
+const STOCK_BY_CODE = Object.fromEntries(STOCKS.map((s,i)=>[s.code,i]));
+function stockPhaseOf(t){if(t<10)return{name:"盘前",trade:false};if(t<130)return{name:"上午盘",trade:true};
+  if(t<160)return{name:"午休",trade:false};if(t<280)return{name:"下午盘",trade:true};return{name:"已收盘",trade:false}}
+function stockClockOf(t){const m=9*60+20+t;return String(Math.floor(m/60)).padStart(2,"0")+":"+String(m%60).padStart(2,"0")}
+const STOCK_NEWS_T=[
+ {k:"earn+",w:3,t:s=>`${s.name} 发布财报：净利润超预期，机构上调评级`,imp:[0.02,0.055]},
+ {k:"earn-",w:3,t:s=>`${s.name} 财报不及预期，管理层下调全年指引`,imp:[-0.055,-0.02]},
+ {k:"order",w:2,t:s=>`${s.name} 拿下大额订单，市场反应积极`,imp:[0.015,0.04]},
+ {k:"rumor",w:2,t:s=>`传闻 ${s.name} 核心产品出问题，公司尚未回应`,imp:[-0.04,-0.015]},
+ {k:"deny",w:1,t:s=>`${s.name} 辟谣：传闻不实，经营一切正常`,imp:[0.01,0.03]},
+ {k:"sector+",w:2,sec:true,t:s=>`政策利好${STOCK_SECTORS[s.sector]}板块，资金涌入`,imp:[0.012,0.03]},
+ {k:"sector-",w:2,sec:true,t:s=>`${STOCK_SECTORS[s.sector]}板块遭监管问询，整体承压`,imp:[-0.03,-0.012]},
+ {k:"mkt+",w:1,mkt:true,t:()=>"央行释放流动性，市场情绪回暖",imp:[0.006,0.016]},
+ {k:"mkt-",w:1,mkt:true,t:()=>"外围市场大跌，恐慌情绪蔓延",imp:[-0.02,-0.008]},
+ {k:"swan",w:1,t:s=>`黑天鹅：${s.name} 突发重大事项，股价剧烈波动`,imp:null}
+];
+function stockBasePrice(st,cycle){return st.init*Math.exp(0.22*Math.sin(cycle/37+st.phase)+0.10*Math.sin(cycle/11+st.phase*2))}
+// 与原型 generateDay 完全一致的纯函数引擎（种子+cycle 确定性）
+function generateStockDay(seed,cycle){
+  const rng=mulberry32(stockHash(seed+"|"+cycle));
+  const events=[];const nEv=6+Math.floor(rng()*5);
+  for(let i=0;i<nEv;i++){
+    let tot=0;for(const n of STOCK_NEWS_T)tot+=n.w;let x=rng()*tot,tpl=STOCK_NEWS_T[0];
+    for(const n of STOCK_NEWS_T){x-=n.w;if(x<=0){tpl=n;break}}
+    const st=STOCKS[Math.floor(rng()*STOCKS.length)];
+    const imp=tpl.imp?tpl.imp[0]+rng()*(tpl.imp[1]-tpl.imp[0]):(rng()<0.5?-1:1)*(0.05+rng()*0.06);
+    events.push({tick:5+Math.floor(rng()*270),code:tpl.mkt?null:st.code,
+      sector:tpl.sec?st.sector:null,text:tpl.t(st),imp});
+  }
+  events.sort((a,b)=>a.tick-b.tick);
+  const mktRet=new Float64Array(STOCK_DAY_TICKS),
+    secRet=STOCK_SECTORS.map(()=>new Float64Array(STOCK_DAY_TICKS));
+  let mMom=(rng()-0.5)*0.0006;const sent=(rng()-0.5)*2;
+  const sMom=STOCK_SECTORS.map(()=>(rng()-0.5)*0.0008);
+  for(let t=0;t<STOCK_DAY_TICKS;t++){
+    mMom=mMom*0.90+stockGauss(rng)*0.00005;
+    mktRet[t]=mMom+stockGauss(rng)*0.0006+sent*0.00002;
+    for(let s=0;s<6;s++){sMom[s]=sMom[s]*0.88+stockGauss(rng)*0.00007;
+      secRet[s][t]=sMom[s]+stockGauss(rng)*0.0007}
+  }
+  const shock=STOCKS.map(()=>new Float64Array(STOCK_DAY_TICKS));
+  for(const ev of events){
+    STOCKS.forEach((st,i)=>{
+      const hit=ev.code?st.code===ev.code:(ev.sector!==null?st.sector===ev.sector:true);
+      if(!hit)return;const w=ev.code?1:(ev.sector!==null?0.8:0.7);
+      for(let k=0;k<25&&ev.tick+k<STOCK_DAY_TICKS;k++)
+        shock[i][ev.tick+k]+=ev.imp*w*(1-k/25)/16;
+    });
+  }
+  const series=STOCKS.map((st,i)=>{
+    const r2=mulberry32(stockHash(seed+"|"+cycle+"|"+st.code));
+    const open=stockBasePrice(st,cycle)*Math.exp(stockGauss(r2)*0.012);
+    const arr=new Float64Array(STOCK_DAY_TICKS);let lp=Math.log(open);
+    for(let t=0;t<STOCK_DAY_TICKS;t++){
+      if(stockPhaseOf(t).trade){
+        lp+=st.quality+st.beta*mktRet[t]+secRet[st.sector][t]+stockGauss(r2)*st.vol+shock[i][t];
+        lp=Math.max(Math.log(open*0.85),Math.min(Math.log(open*1.15),lp)); // ±15% 涨跌停
+      }
+      arr[t]=Math.max(0.5,Math.exp(lp));
+    }
+    return {open,prices:arr};
+  });
+  return {events,series};
+}
+// 服务器时间（UTC+8）→ 种子(日期)/cycle/tick
+function stockNow(){
+  const now=new Date(Date.now()+stockTimeOffsetMs+8*3600e3);
+  const seed=""+now.getUTCFullYear()+String(now.getUTCMonth()+1).padStart(2,"0")
+    +String(now.getUTCDate()).padStart(2,"0");
+  const sec=now.getUTCHours()*3600+now.getUTCMinutes()*60+now.getUTCSeconds();
+  return {seed,cycle:Math.floor(sec/STOCK_DAY_TICKS),tick:sec%STOCK_DAY_TICKS,now};
+}
+let stockDayCache={key:"",day:null};
+function stockMarket(){
+  const {seed,cycle,tick}=stockNow();
+  const key=seed+"|"+cycle;
+  if(stockDayCache.key!==key)stockDayCache={key,day:generateStockDay(seed,cycle)};
+  return {seed,cycle,tick,day:stockDayCache.day,phase:stockPhaseOf(tick)};
+}
+function stockPrice(mkt,code){return mkt.day.series[STOCK_BY_CODE[code]].prices[mkt.tick]}
+function stockEquity(doc,mkt){
+  let mv=0;
+  for(const code in (doc.holdings||{})){
+    if(STOCK_BY_CODE[code]===undefined)continue;
+    mv+=doc.holdings[code].shares*stockPrice(mkt,code);
+  }
+  return {cash:doc.cash,mv,eq:doc.cash+mv};
+}
+// 周赛季：以周一(UTC+8)日期为赛季 id
+function stockSeasonId(){
+  const now=new Date(Date.now()+stockTimeOffsetMs+8*3600e3);
+  const dow=(now.getUTCDay()+6)%7; // 周一=0
+  const mon=new Date(Date.UTC(now.getUTCFullYear(),now.getUTCMonth(),now.getUTCDate()-dow));
+  return "S"+mon.getUTCFullYear()+String(mon.getUTCMonth()+1).padStart(2,"0")
+    +String(mon.getUTCDate()).padStart(2,"0");
+}
+function stockSeasonTitle(rank,ret,total){
+  if(rank===1&&ret>0)return "股神";
+  if(rank<=3&&ret>0)return "高手";
+  if(rank===total&&ret<0&&total>3)return "韭菜王";
+  if(ret<=-0.1)return "深套中";
+  if(ret>=0.1)return "新锐";
+  return "";
+}
+// 打开炒股账户：赛季滚动、邀请奖励发放、破产重置都在这里统一处理
+async function stockAccountFor(user,mkt,{create=false,guestEquity=null}={}){
+  let doc=await db.getStockAccount(user.id);
+  let changed=false;
+  if(!doc){
+    if(!create)return null;
+    // 游客转注册：以当前游客资产为起点，上限 12 万防刷，下限 1000
+    let start=STOCK_START_CASH;
+    if(guestEquity!==null&&Number.isFinite(+guestEquity))
+      start=Math.min(STOCK_GUEST_CARRY_CAP,Math.max(1000,Math.round(+guestEquity)));
+    doc={user_id:user.id,nickname:user.nickname,cash:start,holdings:{},
+      bankruptcies:0,trades:0,peak_equity:start,
+      season_id:stockSeasonId(),season_start_equity:start,
+      created_at:new Date().toISOString()};
+    changed=true;
+  }
+  if(doc.nickname!==user.nickname){doc.nickname=user.nickname;changed=true;}
+  // 邀请奖励待发放 → 进现金
+  const pending=user.invite_bonus_pending||0;
+  if(pending>0){
+    doc.cash+=pending;changed=true;
+    await db.updateUserFields(user.id,{invite_bonus_pending:0},{});
+    user.invite_bonus_pending=0;
+  }
+  let {eq}=stockEquity(doc,mkt);
+  if(eq<1000){ // 破产重置
+    doc.cash=STOCK_START_CASH;doc.holdings={};doc.bankruptcies=(doc.bankruptcies||0)+1;
+    doc.season_id=stockSeasonId();doc.season_start_equity=STOCK_START_CASH;
+    eq=STOCK_START_CASH;changed=true;
+  }else if(doc.season_id!==stockSeasonId()){
+    doc.season_id=stockSeasonId();doc.season_start_equity=eq;changed=true;
+  }
+  if(eq>(doc.peak_equity||0)){doc.peak_equity=eq;changed=true;}
+  if(changed)await db.putStockAccount(doc);
+  return doc;
+}
+function publicStockAccount(user,doc,mkt){
+  const {cash,mv,eq}=stockEquity(doc,mkt);
+  const seasonStart=doc.season_start_equity||eq;
+  return {nickname:doc.nickname,cash:Math.round(cash),mv:Math.round(mv),
+    equity:Math.round(eq),peakEquity:Math.round(doc.peak_equity||eq),
+    bankruptcies:doc.bankruptcies||0,trades:doc.trades||0,
+    holdings:Object.entries(doc.holdings||{}).filter(([,h])=>h.shares>0).map(([code,h])=>{
+      const p=stockPrice(mkt,code),st=STOCKS[STOCK_BY_CODE[code]];
+      return {code,name:st.name,shares:h.shares,cost:+h.cost.toFixed(2),
+        price:+p.toFixed(2),pnl:Math.round((p-h.cost)*h.shares)};
+    }),
+    season:{id:doc.season_id,startEquity:Math.round(seasonStart),
+      ret:seasonStart>0?eq/seasonStart-1:0},
+    invite:{code:user.invite_code||null,count:user.invite_count||0,
+      bonusPerInvite:INVITE_BONUS,maxInvites:INVITE_MAX,
+      invitedBy:Boolean(user.invited_by)}};
+}
+const STOCK_AI_NAMES=["追涨小王","价值老李","梭哈阿强","定投小美","波段高手","韭菜本韭","消息灵通","躺平君"];
+function stockAiEquity(name,mkt){
+  const r=mulberry32(stockHash(mkt.seed+"|ai|"+name));
+  const drift=(r()-0.44)*0.35,amp=0.05+r()*0.12,ph=r()*6.28;
+  return STOCK_START_CASH*Math.exp(drift*(mkt.cycle%20)/20+amp*Math.sin(mkt.tick/60+ph)+drift*0.3);
+}
+async function handleStockApi(req,res,url,parts){
+  if(parts[1]!=="stock")return false;
+  const route=parts.slice(2).join("/");
+  const mkt=stockMarket();
+
+  if(req.method==="GET"&&route==="market"){
+    sendJson(res,200,{
+      serverNow:Date.now(),seed:mkt.seed,cycle:mkt.cycle,tick:mkt.tick,
+      clock:stockClockOf(mkt.tick),phase:mkt.phase.name,tradeable:mkt.phase.trade,
+      seasonId:stockSeasonId(),sectors:STOCK_SECTORS,
+      stocks:STOCKS.map((st,i)=>{
+        const s=mkt.day.series[i],p=s.prices[mkt.tick];
+        return {code:st.code,name:st.name,sector:st.sector,
+          open:+s.open.toFixed(2),price:+p.toFixed(2),
+          chg:+(p/s.open-1).toFixed(4),
+          series:Array.from(s.prices.slice(0,mkt.tick+1),v=>+v.toFixed(2))};
+      }),
+      events:mkt.day.events.filter(e=>e.tick<=mkt.tick)
+        .map(e=>({tick:e.tick,clock:stockClockOf(e.tick),text:e.text})),
+    });
+    return true;
+  }
+
+  if(req.method==="GET"&&route==="leaderboard"){
+    await ensureDb();
+    const type=url.searchParams.get("type")==="season"?"season":"total";
+    const docs=await db.allStockAccounts(1000);
+    const sid=stockSeasonId();
+    const rows=docs.map(doc=>{
+      const {eq}=stockEquity(doc,mkt);
+      const start=doc.season_id===sid?(doc.season_start_equity||eq):eq; // 未进本赛季者收益记 0
+      return {nickname:doc.nickname,equity:Math.round(eq),
+        seasonRet:start>0?eq/start-1:0,bankruptcies:doc.bankruptcies||0,ai:false};
+    });
+    for(const name of STOCK_AI_NAMES){
+      const eq=stockAiEquity(name,mkt);
+      rows.push({nickname:name+" 🤖",equity:Math.round(eq),
+        seasonRet:eq/STOCK_START_CASH-1,bankruptcies:0,ai:true});
+    }
+    rows.sort((a,b)=>type==="season"
+      ? b.seasonRet-a.seasonRet||b.equity-a.equity
+      : b.equity-a.equity);
+    sendJson(res,200,{type,seasonId:sid,leaderboard:rows.slice(0,100).map((r,i)=>({
+      rank:i+1,...r,seasonRet:+r.seasonRet.toFixed(4),
+      title:type==="season"?stockSeasonTitle(i+1,r.seasonRet,rows.length):""}))});
+    return true;
+  }
+
+  // 以下需要登录（复用赛马 OTP 会话）
+  await ensureDb();
+
+  if(req.method==="GET"&&route==="me"){
+    const user=await authAccount(req);
+    if(!user.invite_code){ // 老赛马用户补邀请码
+      const code=randomBytes(4).toString("hex");
+      await db.updateUserFields(user.id,{invite_code:code},{});
+      user.invite_code=code;
+    }
+    const doc=await stockAccountFor(user,mkt);
+    sendJson(res,200,{user:publicUser(user),
+      account:doc?publicStockAccount(user,doc,mkt):null,
+      invite:{code:user.invite_code,count:user.invite_count||0,
+        bonusPerInvite:INVITE_BONUS,maxInvites:INVITE_MAX}});
+    return true;
+  }
+
+  if(req.method==="POST"&&route==="init"){
+    const user=await authAccount(req);
+    const body=await readJson(req).catch(()=>({}));
+    if(!user.invite_code){
+      const code=randomBytes(4).toString("hex");
+      await db.updateUserFields(user.id,{invite_code:code},{});
+      user.invite_code=code;
+    }
+    const doc=await stockAccountFor(user,mkt,{create:true,guestEquity:body.guestEquity});
+    sendJson(res,200,{account:publicStockAccount(user,doc,mkt)});
+    return true;
+  }
+
+  if(req.method==="POST"&&route==="trade"){
+    const user=await authAccount(req);
+    const body=await readJson(req);
+    const code=String(body.code||"");
+    if(STOCK_BY_CODE[code]===undefined)throw httpErr(400,"没有这只股票");
+    const side=body.side;
+    if(side!=="buy"&&side!=="sell")throw httpErr(400,"只能买入或卖出");
+    const qty=Math.floor(Number(body.qty));
+    if(!Number.isInteger(qty)||qty<=0||qty>1000000)throw httpErr(400,"股数不对");
+    if(!mkt.phase.trade)throw httpErr(409,mkt.phase.name+"，不能交易");
+    const doc=await stockAccountFor(user,mkt,{create:true});
+    const price=stockPrice(mkt,code);
+    const amount=price*qty,fee=Math.max(1,amount*STOCK_FEE);
+    doc.holdings=doc.holdings||{};
+    if(side==="buy"){
+      if(amount+fee>doc.cash)
+        throw httpErr(400,`现金不够：需 ${Math.round(amount+fee)}，只有 ${Math.round(doc.cash)}`);
+      doc.cash-=amount+fee;
+      const h=doc.holdings[code]||{shares:0,cost:0};
+      h.cost=(h.cost*h.shares+amount+fee)/(h.shares+qty);h.shares+=qty;
+      doc.holdings[code]=h;
+    }else{
+      const h=doc.holdings[code];
+      if(!h||h.shares<qty)throw httpErr(400,`持仓不够：只有 ${h?h.shares:0} 股`);
+      doc.cash+=amount-fee;h.shares-=qty;
+      if(h.shares===0)delete doc.holdings[code];
+    }
+    doc.trades=(doc.trades||0)+1;
+    await db.putStockAccount(doc);
+    const fresh=await stockAccountFor(user,mkt); // 破产/赛季/峰值统一处理
+    sendJson(res,200,{trade:{code,side,qty,price:+price.toFixed(2),fee:Math.round(fee)},
+      account:publicStockAccount(user,fresh,mkt)});
+    return true;
+  }
+
+  // Dev/test only: 调整市场时钟（验证午休禁交易/赛季滚动）
+  if(DEV_ENDPOINTS&&req.method==="POST"&&route==="dev/set-time"){
+    const body=await readJson(req);
+    stockTimeOffsetMs=Number(body.offsetMs)||0;
+    stockDayCache={key:"",day:null};
+    const m2=stockMarket();
+    sendJson(res,200,{ok:true,seed:m2.seed,cycle:m2.cycle,tick:m2.tick,phase:m2.phase.name,seasonId:stockSeasonId()});
+    return true;
+  }
+
+  throw httpErr(404,"找不到这个接口");
+}
+
 // ---------- HTTP ----------
 const clientHtml=await readFile(path.join(__dirname,"public","index.html"),"utf8").catch(()=>null);
 const soloHtml=await readFile(path.join(__dirname,"public","solo.html"),"utf8").catch(()=>null);
 const accountHtml=await readFile(path.join(__dirname,"public","account.html"),"utf8").catch(()=>null);
+const stockHtml=await readFile(path.join(__dirname,"public","stock.html"),"utf8").catch(()=>null);
 // ---------- 3D 比赛画面静态资源（public/race3d/，本地 vendor，无 CDN） ----------
 const STATIC_TYPES={".js":"text/javascript; charset=utf-8",".b64":"text/plain; charset=utf-8",".md":"text/markdown; charset=utf-8"};
 const staticCache=new Map();
@@ -830,9 +1205,15 @@ const server=http.createServer(async(req,res)=>{
       res.writeHead(200,{"content-type":"text/html; charset=utf-8","cache-control":"no-store"});
       return res.end(accountHtml);
     }
+    if(req.method==="GET"&&(url.pathname==="/stock"||url.pathname==="/stock.html")){
+      if(!stockHtml)throw httpErr(500,"炒股日文件缺失");
+      res.writeHead(200,{"content-type":"text/html; charset=utf-8","cache-control":"no-store"});
+      return res.end(stockHtml);
+    }
     if(req.method==="GET"&&url.pathname.startsWith("/race3d/"))return serveRace3d(req,res,url.pathname,url.searchParams.has("v"));
     if(req.method==="GET"&&url.pathname==="/health")return sendJson(res,200,{ok:true,rooms:rooms.size});
     if(parts[0]!=="api")throw httpErr(404,"找不到这个页面");
+    if(await handleStockApi(req,res,url,parts))return;
     if(await handleAccountApi(req,res,url,parts))return;
 
     if(req.method==="POST"&&parts.length===2&&parts[1]==="rooms"){
