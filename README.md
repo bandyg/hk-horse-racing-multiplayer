@@ -148,3 +148,21 @@ API：`GET /api/stock/market`、`GET /api/stock/leaderboard?type=total|season`�
 测试：`node test/stock.mjs`、`node qa/stock-check.mjs`。
 已知短板：无做空/杠杆/限价单；AI 散户为陪跑曲线非真实对手；
 赛季起点为本周首次打开时快照。
+
+## 老板模拟器·KPI竞技场（/boss，世界一个房·异步竞技）
+
+与炒股日/沙田赛日共用 email OTP 账户，老板数据独立 `boss_accounts` 集合。
+规则：开局锁定一个王牌员工，整局只能鞭策他；鞭策 KPI +16~26+能力、压力大涨
+（满 100 崩溃 KPI 腰斩），请奶茶压力 -30/KPI +3，保护 24 小时内挡一次攻击；
+使绊子目标 KPI -12~20（25% 被抓反扣 6~12），抢 KPI 偷 8~14。异步竞技：
+行动力上限 6、每 2 小时恢复 1 点，压力每小时衰减 1，同目标攻击冷却 4 小时，
+离线被攻击上线看日志可反击，全部服务端记账防刷。7 个 AI 老板陪跑（🤖 标注，
+存库懒推进、种子确定性，冷启动不丢进程）。双榜：总榜按王牌 KPI，赛季榜按
+周 KPI 增量（周一重置，称号卷王/摸鱼王/背锅侠）。好友邀请 `/boss?invite=<code>`
+与炒股日同一邀请码，好友注册建老板后双方各得 ¥5,000 公司现金（每人最多 20 位）。
+游客可试玩 AI 对手版（10 个工作日），试玩 KPI 折算起始加成上限 +10。
+API：`GET /api/boss/leaderboard?type=total|season`、`GET /api/boss/me`、
+`POST /api/boss/init`、`POST /api/boss/act`。
+测试：`node test/boss.mjs`、`node qa/boss-check.mjs`。
+已知短板：读写非事务并发下极端情况可能覆盖；AI 为陪跑对手非真人；
+赛季起点为本周首次行动时快照。

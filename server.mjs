@@ -359,6 +359,7 @@ function mongoAdapter(uri) {
       sessions: db.collection("sessions"),
       races: db.collection("account_races"),
       stock: db.collection("stock_accounts"),
+      boss: db.collection("boss_accounts"),
     };
     await Promise.all([
       cols.users.createIndex({ email: 1 }, { unique: true }),
@@ -373,6 +374,7 @@ function mongoAdapter(uri) {
         { unique: true, partialFilterExpression: { status: "open" } }),
       cols.races.createIndex({ user_id: 1, created_at: -1 }),
       cols.stock.createIndex({ user_id: 1 }, { unique: true }),
+      cols.boss.createIndex({ user_id: 1 }, { unique: true }),
       cols.users.createIndex({ invite_code: 1 }, { unique: true, sparse: true }),
     ]);
     return cols;
@@ -498,6 +500,22 @@ function mongoAdapter(uri) {
       const c = await connect();
       return asUser(await c.users.findOne({ invite_code: code }));
     },
+    // ----- 老板模拟器 boss_accounts -----
+    async getBossAccount(userId) {
+      const c = await connect();
+      return strip(await c.boss.findOne({ user_id: userId }));
+    },
+    async putBossAccount(doc) {
+      const c = await connect();
+      const { _id, ...rest } = doc;
+      await c.boss.replaceOne({ user_id: doc.user_id },
+        { ...rest, updated_at: new Date() }, { upsert: true });
+    },
+    async allBossAccounts(limit) {
+      const c = await connect();
+      const rows = await c.boss.find({}).limit(limit).toArray();
+      return rows.map(strip);
+    },
     async updateUserFields(userId, set, inc) {
       const c = await connect();
       const upd = {};
@@ -511,7 +529,7 @@ function mongoAdapter(uri) {
 
 function memoryAdapter() {
   const users = new Map(), byEmail = new Map(), otps = new Map(),
-    sessions = new Map(), races = new Map(), stock = new Map();
+    sessions = new Map(), races = new Map(), stock = new Map(), boss = new Map();
   const clone = o => o ? JSON.parse(JSON.stringify(o)) : o;
   return {
     kind: "memory",
@@ -561,6 +579,9 @@ function memoryAdapter() {
       for (const u of users.values()) if (u.invite_code === code) return clone(u);
       return null;
     },
+    async getBossAccount(userId) { return clone(boss.get(userId)) || null; },
+    async putBossAccount(doc) { boss.set(doc.user_id, clone(doc)); },
+    async allBossAccounts(limit) { return [...boss.values()].map(clone).slice(0, limit); },
     async updateUserFields(userId, set, inc) {
       const u = users.get(userId); if (!u) return null;
       if (set) Object.assign(u, set);
@@ -1123,11 +1144,337 @@ async function handleStockApi(req,res,url,parts){
   throw httpErr(404,"找不到这个接口");
 }
 
+// ---------- 老板模拟器·KPI竞技场：世界一个房（异步竞技） ----------
+// 与炒股日/沙田赛日共用 OTP 账户；老板数据独立 boss_accounts 集合。
+// 规则沿用 AI 对手版手感：只能鞭策锁定的一个王牌；鞭策 KPI 大涨压力大涨，
+// 压力满 100 崩溃 KPI 腰斩；安抚压力-30 KPI+3；保护挡一次攻击（24h 有效）；
+// 使绊子目标 KPI-12~20、25% 被抓反扣 6~12；抢 KPI 偷 8~14。
+// 异步：行动力每 2 小时恢复 1 点、上限 6；同目标攻击冷却 4 小时；
+// 压力每小时自然衰减 1。AI 老板存库懒推进（每 2 小时一动，种子确定性），
+// 冷启动不丢进程，榜单不空；真实玩家多了自然挤下 AI。
+const BOSS_AP_MAX=6, BOSS_AP_REGEN_MS=2*3600e3, BOSS_ATTACK_CD_MS=4*3600e3;
+const BOSS_GUARD_MS=24*3600e3, BOSS_INVITE_CASH=5000;
+const BOSS_ACES=[
+ {name:"阿强",trait:"摸鱼王",skill:7,grit:5,emoji:"🦥"},
+ {name:"小美",trait:"邀功精",skill:8,grit:6,emoji:"💄"},
+ {name:"老周",trait:"技术强脾气差",skill:10,grit:4,emoji:"🧑‍💻"},
+ {name:"阿杰",trait:"天天想离职",skill:8,grit:3,emoji:"🚪"},
+ {name:"小琳",trait:"老实肯干",skill:7,grit:9,emoji:"🌱"}];
+const BOSS_AI_NAMES=["王总","李总","张总","刘总","陈总","杨总","赵总"];
+let bossTimeOffsetMs=0; // 仅 dev 测试调整时钟
+const bossNowMs=()=>Date.now()+bossTimeOffsetMs;
+function bossSeasonId(){
+  const now=new Date(bossNowMs()+8*3600e3);
+  const dow=(now.getUTCDay()+6)%7;
+  const mon=new Date(Date.UTC(now.getUTCFullYear(),now.getUTCMonth(),now.getUTCDate()-dow));
+  return "S"+mon.getUTCFullYear()+String(mon.getUTCMonth()+1).padStart(2,"0")
+    +String(mon.getUTCDate()).padStart(2,"0");
+}
+const bossRnd=(rng,a,b)=>Math.round(a+rng()*(b-a));
+function bossLog(doc,text,kind="info",fromId=null,fromName=null){
+  doc.log=doc.log||[];
+  doc.log.unshift({at:bossNowMs(),text,kind,from_id:fromId,from_name:fromName});
+  doc.log=doc.log.slice(0,50);
+}
+function bossCheckBreak(doc){
+  if(doc.stress>=100){doc.kpi=Math.floor(doc.kpi/2);doc.stress=55;
+    doc.breaks=(doc.breaks||0)+1;
+    bossLog(doc,`💥 王牌 ${doc.ace.name} 被鞭策崩了，KPI 腰斩到 ${doc.kpi}！`,"break");
+    return true;}
+  return false;
+}
+// 时间推进：行动力恢复、压力衰减、保护过期、赛季滚动。返回是否有变化。
+function bossTouch(doc){
+  const now=bossNowMs();let changed=false;
+  const apElapsed=Math.floor((now-(doc.ap_updated_at||now))/BOSS_AP_REGEN_MS);
+  if(apElapsed>0){
+    if(doc.ap<BOSS_AP_MAX){doc.ap=Math.min(BOSS_AP_MAX,doc.ap+apElapsed);changed=true;}
+    doc.ap_updated_at=(doc.ap>=BOSS_AP_MAX)?now:(doc.ap_updated_at+apElapsed*BOSS_AP_REGEN_MS);
+    changed=true;
+  }
+  const decayH=Math.floor((now-(doc.decay_at||now))/3600e3);
+  if(decayH>0){if(doc.stress>0){doc.stress=Math.max(0,doc.stress-decayH);changed=true;}
+    doc.decay_at=(doc.decay_at||now)+decayH*3600e3;changed=true;}
+  if(doc.guard&&doc.guard_until&&now>doc.guard_until){doc.guard=false;changed=true;}
+  if(doc.season_id!==bossSeasonId()){
+    doc.season_id=bossSeasonId();doc.season_start_kpi=doc.kpi;changed=true;}
+  return changed;
+}
+async function bossEnsureAi(){
+  const now=bossNowMs();
+  for(let j=0;j<BOSS_AI_NAMES.length;j++){
+    const name=BOSS_AI_NAMES[j],id="ai:"+name;
+    let doc=await db.getBossAccount(id);
+    if(!doc){
+      const r=mulberry32(stockHash("boss-ai-init|"+name));
+      const ace={...BOSS_ACES[j%5],name:BOSS_ACES[j%5].name+(j>=5?"·分身":"")};
+      doc={user_id:id,nickname:name,ai:true,ace,kpi:bossRnd(r,16,26),
+        stress:bossRnd(r,5,25),guard:false,guard_until:0,cash:0,
+        ap:BOSS_AP_MAX,ap_updated_at:now,decay_at:now,cooldowns:{},log:[],
+        breaks:0,attacks_made:0,attacks_received:0,total_actions:0,
+        season_id:bossSeasonId(),season_start_kpi:0,last_ai_slot:Math.floor(now/BOSS_AP_REGEN_MS),
+        created_at:new Date(now).toISOString()};
+      doc.season_start_kpi=doc.kpi;
+      await db.putBossAccount(doc);
+    }
+  }
+}
+// AI 懒推进：每个 2 小时槽位一动，种子按 (AI名,槽位) 确定性；
+// 动作分布对齐 AI 版 aiTurn（压力高安抚、约半数鞭策、部分打榜首、部分保护）。
+async function bossAdvanceAi(){
+  await bossEnsureAi();
+  const now=bossNowMs(),slot=Math.floor(now/BOSS_AP_REGEN_MS);
+  let docs=await db.allBossAccounts(1000);
+  const byId=new Map(docs.map(d=>[d.user_id,d]));
+  const dirty=new Set();
+  for(const name of BOSS_AI_NAMES){
+    const doc=byId.get("ai:"+name);if(!doc)continue;
+    if(bossTouch(doc))dirty.add(doc.user_id);
+    let from=doc.last_ai_slot??slot;
+    if(slot-from>36)from=slot-36; // 冷启动最多补 3 天
+    for(let sl=from+1;sl<=slot;sl++){
+      const rng=mulberry32(stockHash("boss-ai|"+name+"|"+sl));
+      const leader=[...byId.values()].sort((a,b)=>b.kpi-a.kpi)[0];
+      const r=rng();
+      if(doc.stress>72){doc.stress=Math.max(0,doc.stress-30);doc.kpi+=3;doc.cash+=300;}
+      else if(r<0.55||!leader||leader.user_id===doc.user_id){
+        const g=bossRnd(rng,9,16)+doc.ace.skill;doc.kpi+=g;doc.cash+=g*100;
+        doc.stress+=Math.max(8,24-doc.ace.grit*2);bossCheckBreak(doc);
+      }else if(r<0.75){
+        bossAttack(doc,leader,rng()<0.5?"sabotage":"steal",rng);
+        dirty.add(leader.user_id);
+      }else if(r<0.88){doc.guard=true;doc.guard_until=now+BOSS_GUARD_MS;}
+      else{const g=bossRnd(rng,9,16)+doc.ace.skill;doc.kpi+=g;doc.cash+=g*100;
+        doc.stress+=Math.max(8,24-doc.ace.grit*2);bossCheckBreak(doc);}
+      doc.total_actions=(doc.total_actions||0)+1;
+    }
+    if(doc.last_ai_slot!==slot){doc.last_ai_slot=slot;dirty.add(doc.user_id);}
+  }
+  for(const id of dirty)await db.putBossAccount(byId.get(id));
+  return [...byId.values()];
+}
+// 攻击结算（from/to 均为 boss doc）；rng 可注入便于 AI 确定性与测试。
+function bossAttack(from,to,kind,rng=Math.random,force=null){
+  from.attacks_made=(from.attacks_made||0)+1;
+  if(to.guard&&bossNowMs()<(to.guard_until||Infinity)){
+    to.guard=false;
+    bossLog(to,`🛡️ ${from.nickname} 想对你的王牌 ${to.ace.name} 下手，被保护挡下了。`,"blocked",from.user_id,from.nickname);
+    bossLog(from,`🛡️ 你对 ${to.nickname} 的 ${to.ace.name} 下手，被对方的保护挡下了。`,"blocked");
+    return {result:"blocked"};
+  }
+  to.attacks_received=(to.attacks_received||0)+1;
+  if(kind==="sabotage"){
+    const caught=force==="caught"?true:force==="success"?false:rng()<0.25;
+    if(caught){
+      const loss=bossRnd(rng,6,12);from.kpi=Math.max(0,from.kpi-loss);
+      bossLog(from,`🚨 你派王牌给 ${to.nickname} 使绊子被抓包，自己的王牌反扣 ${loss} KPI。`,"caught");
+      bossLog(to,`🚨 ${from.nickname} 派王牌给你使绊子被抓包了，你毫发无损。`,"caught",from.user_id,from.nickname);
+      return {result:"caught",loss};
+    }
+    const loss=bossRnd(rng,12,20);to.kpi=Math.max(0,to.kpi-loss);to.stress+=8;
+    bossLog(to,`🕳️ ${from.nickname} 派王牌给你的 ${to.ace.name} 使绊子，KPI -${loss}。点他名字可以反击。`,"attacked",from.user_id,from.nickname);
+    bossLog(from,`🕳️ 你派王牌给 ${to.nickname} 的 ${to.ace.name} 使绊子，对方 KPI -${loss}。`,"attack");
+    bossCheckBreak(to);
+    return {result:"sabotaged",loss};
+  }
+  const gain=Math.min(to.kpi,bossRnd(rng,8,14));to.kpi-=gain;from.kpi+=gain;
+  bossLog(to,`🏆 ${from.nickname} 把你王牌的 ${gain} 点 KPI 抢走了。点他名字可以反击。`,"attacked",from.user_id,from.nickname);
+  bossLog(from,`🏆 你把 ${to.nickname} 的 ${gain} 点 KPI 抢到了自己王牌头上。`,"attack");
+  return {result:"stolen",gain};
+}
+async function bossAccountFor(user){
+  let doc=await db.getBossAccount(user.id);
+  if(!doc)return null;
+  let changed=bossTouch(doc);
+  if(doc.nickname!==user.nickname){doc.nickname=user.nickname;changed=true;}
+  // 邀请奖励（老板版独立发放，不占用炒股日的 invite_bonus_pending）
+  const pending=user.boss_invite_pending||0;
+  if(pending>0){doc.cash+=pending;changed=true;
+    bossLog(doc,`🎁 好友邀请奖励到账，公司现金 +¥${pending.toLocaleString()}。`,"invite");
+    await db.updateUserFields(user.id,{boss_invite_pending:0},{});
+    user.boss_invite_pending=0;}
+  if(changed)await db.putBossAccount(doc);
+  return doc;
+}
+function publicBossAccount(user,doc){
+  const now=bossNowMs();
+  return {nickname:doc.nickname,ace:doc.ace,kpi:doc.kpi,stress:doc.stress,
+    guard:Boolean(doc.guard),cash:Math.round(doc.cash||0),
+    ap:doc.ap,apMax:BOSS_AP_MAX,
+    nextApAt:doc.ap>=BOSS_AP_MAX?null:(doc.ap_updated_at||now)+BOSS_AP_REGEN_MS,
+    breaks:doc.breaks||0,attacksMade:doc.attacks_made||0,
+    attacksReceived:doc.attacks_received||0,
+    season:{id:doc.season_id,startKpi:doc.season_start_kpi??doc.kpi,
+      gain:doc.kpi-(doc.season_start_kpi??doc.kpi)},
+    cooldowns:Object.fromEntries(Object.entries(doc.cooldowns||{})
+      .filter(([,t])=>now-t<BOSS_ATTACK_CD_MS)
+      .map(([k,t])=>[k,t+BOSS_ATTACK_CD_MS])),
+    log:(doc.log||[]).slice(0,30),
+    invite:{code:user.invite_code||null,count:user.invite_count||0,
+      bonusPerInvite:BOSS_INVITE_CASH,maxInvites:INVITE_MAX,
+      invitedBy:Boolean(user.invited_by)}};
+}
+function bossSeasonTitle(rank,gain,total,attacksReceived,maxAttacks){
+  if(rank===1&&gain>0)return "卷王";
+  if(rank<=3&&gain>0)return "卷王本王";
+  if(rank===total&&gain<=0&&total>3)return "摸鱼王";
+  if(attacksReceived>=3&&attacksReceived===maxAttacks)return "背锅侠";
+  return "";
+}
+async function handleBossApi(req,res,url,parts){
+  if(parts[1]!=="boss")return false;
+  const route=parts.slice(2).join("/");
+  await ensureDb();
+
+  if(req.method==="GET"&&route==="leaderboard"){
+    const type=url.searchParams.get("type")==="season"?"season":"total";
+    const docs=await bossAdvanceAi();
+    const sid=bossSeasonId();
+    for(const d of docs){if(bossTouch(d))await db.putBossAccount(d);}
+    const maxAttacks=Math.max(0,...docs.map(d=>d.attacks_received||0));
+    const rows=docs.map(d=>({id:d.user_id,nickname:d.nickname+(d.ai?" 🤖":""),
+      ai:Boolean(d.ai),aceName:d.ace.name,aceEmoji:d.ace.emoji,aceTrait:d.ace.trait,
+      kpi:d.kpi,stress:d.stress,guard:Boolean(d.guard),cash:Math.round(d.cash||0),
+      seasonGain:d.season_id===sid?d.kpi-(d.season_start_kpi??d.kpi):0,
+      attacksReceived:d.attacks_received||0}));
+    rows.sort((a,b)=>type==="season"
+      ? b.seasonGain-a.seasonGain||b.kpi-a.kpi
+      : b.kpi-a.kpi||b.cash-a.cash);
+    sendJson(res,200,{type,seasonId:sid,serverNow:bossNowMs(),
+      rules:{apMax:BOSS_AP_MAX,apRegenHours:2,attackCooldownHours:4},
+      leaderboard:rows.slice(0,100).map((r,i)=>({rank:i+1,...r,
+        title:type==="season"?bossSeasonTitle(i+1,r.seasonGain,rows.length,r.attacksReceived,maxAttacks):""}))});
+    return true;
+  }
+
+  // 以下需要登录（复用赛马/炒股日 OTP 会话）
+  if(req.method==="GET"&&route==="me"){
+    const user=await authAccount(req);
+    if(!user.invite_code){
+      const code=randomBytes(4).toString("hex");
+      await db.updateUserFields(user.id,{invite_code:code},{});
+      user.invite_code=code;
+    }
+    await bossAdvanceAi();
+    const doc=await bossAccountFor(user);
+    sendJson(res,200,{user:publicUser(user),
+      account:doc?publicBossAccount(user,doc):null,
+      aces:BOSS_ACES,
+      invite:{code:user.invite_code,count:user.invite_count||0,
+        bonusPerInvite:BOSS_INVITE_CASH,maxInvites:INVITE_MAX}});
+    return true;
+  }
+
+  if(req.method==="POST"&&route==="init"){
+    const user=await authAccount(req);
+    const body=await readJson(req).catch(()=>({}));
+    let doc=await bossAccountFor(user);
+    if(doc){sendJson(res,200,{account:publicBossAccount(user,doc)});return true;}
+    const idx=Math.floor(Number(body.aceIndex));
+    if(!Number.isInteger(idx)||idx<0||idx>=BOSS_ACES.length)
+      throw httpErr(400,"请选择你的王牌员工");
+    // 游客试玩衔接：试玩 KPI 折算为起始加成，上限 +10（防刷），起始 KPI 封顶 30
+    let startKpi=20;
+    if(Number.isFinite(+body.guestKpi))
+      startKpi=20+Math.min(10,Math.max(0,Math.floor((+body.guestKpi-20)/5)));
+    const now=bossNowMs();
+    doc={user_id:user.id,nickname:user.nickname,ai:false,ace:{...BOSS_ACES[idx]},
+      kpi:startKpi,stress:10,guard:false,guard_until:0,cash:0,
+      ap:BOSS_AP_MAX,ap_updated_at:now,decay_at:now,cooldowns:{},log:[],
+      breaks:0,attacks_made:0,attacks_received:0,total_actions:0,
+      season_id:bossSeasonId(),season_start_kpi:startKpi,
+      created_at:new Date(now).toISOString()};
+    bossLog(doc,`👔 你锁定王牌：${doc.ace.emoji} ${doc.ace.name}（${doc.ace.trait}）。整局只能鞭策他一个。`,"info");
+    // 邀请奖励：被邀请人 +5000 公司现金；邀请人同步 +5000（无老板账户则挂待发放）
+    if(user.invited_by&&!user.boss_invite_claimed){
+      doc.cash+=BOSS_INVITE_CASH;
+      bossLog(doc,`🎁 好友邀请奖励：公司现金 +¥${BOSS_INVITE_CASH.toLocaleString()}。`,"invite");
+      await db.updateUserFields(user.id,{boss_invite_claimed:true},{});
+      const inviterBoss=await db.getBossAccount(user.invited_by);
+      if(inviterBoss){inviterBoss.cash+=BOSS_INVITE_CASH;
+        bossLog(inviterBoss,`🎁 你邀请的好友入驻竞技场，公司现金 +¥${BOSS_INVITE_CASH.toLocaleString()}。`,"invite");
+        await db.putBossAccount(inviterBoss);}
+      else await db.updateUserFields(user.invited_by,{},{boss_invite_pending:BOSS_INVITE_CASH});
+    }
+    await db.putBossAccount(doc);
+    sendJson(res,200,{account:publicBossAccount(user,doc)});
+    return true;
+  }
+
+  if(req.method==="POST"&&route==="act"){
+    const user=await authAccount(req);
+    const body=await readJson(req);
+    const kind=body.kind;
+    if(!["whip","rest","guard","sabotage","steal"].includes(kind))
+      throw httpErr(400,"没有这个动作");
+    await bossAdvanceAi();
+    const doc=await bossAccountFor(user);
+    if(!doc)throw httpErr(409,"先选你的王牌员工");
+    if(doc.ap<=0){
+      const waitMin=Math.max(1,Math.ceil(((doc.ap_updated_at||bossNowMs())+BOSS_AP_REGEN_MS-bossNowMs())/60000));
+      throw httpErr(409,`行动力用完了，约 ${waitMin} 分钟后恢复 1 点`);
+    }
+    let target=null;
+    if(kind==="sabotage"||kind==="steal"){
+      const targetId=String(body.targetId||"");
+      if(!targetId||targetId===user.id)throw httpErr(400,"请选择一个对手老板");
+      target=await db.getBossAccount(targetId);
+      if(!target)throw httpErr(404,"这个对手不在竞技场里");
+      bossTouch(target);
+      const last=(doc.cooldowns||{})[targetId]||0;
+      if(bossNowMs()-last<BOSS_ATTACK_CD_MS){
+        const waitMin=Math.ceil((last+BOSS_ATTACK_CD_MS-bossNowMs())/60000);
+        throw httpErr(409,`刚对 ${target.nickname} 下过手，约 ${waitMin} 分钟后才能再打他`);
+      }
+    }
+    if(kind==="guard"&&doc.guard)throw httpErr(409,"王牌已经有保护了");
+    // 校验全过才扣行动力（服务端记账防刷）
+    doc.ap-=1;doc.total_actions=(doc.total_actions||0)+1;
+    if(doc.ap===BOSS_AP_MAX-1)doc.ap_updated_at=bossNowMs();
+    let outcome=null;
+    if(kind==="whip"){
+      const g=bossRnd(Math.random,16,26)+doc.ace.skill;
+      doc.kpi+=g;doc.cash+=g*100;
+      doc.stress+=Math.max(8,24-doc.ace.grit*2);
+      bossLog(doc,`🔥 你鞭策 ${doc.ace.name}：KPI +${g}，压力升到 ${doc.stress}，公司赚 ¥${(g*100).toLocaleString()}。`,"whip");
+      bossCheckBreak(doc);outcome={result:"whipped",gain:g};
+    }else if(kind==="rest"){
+      doc.stress=Math.max(0,doc.stress-30);doc.kpi+=3;doc.cash+=300;
+      bossLog(doc,`🧋 你请 ${doc.ace.name} 喝奶茶，压力降到 ${doc.stress}，KPI +3。`,"rest");
+      outcome={result:"rested"};
+    }else if(kind==="guard"){
+      doc.guard=true;doc.guard_until=bossNowMs()+BOSS_GUARD_MS;
+      bossLog(doc,`🛡️ 你给 ${doc.ace.name} 上了保护，24 小时内挡一次使绊子/抢夺。`,"guard");
+      outcome={result:"guarded"};
+    }else{
+      doc.cooldowns=doc.cooldowns||{};
+      doc.cooldowns[target.user_id]=bossNowMs();
+      const force=DEV_ENDPOINTS&&(body.force==="caught"||body.force==="success")?body.force:null;
+      outcome=bossAttack(doc,target,kind,Math.random,force);
+      await db.putBossAccount(target);
+    }
+    await db.putBossAccount(doc);
+    sendJson(res,200,{outcome,account:publicBossAccount(user,doc)});
+    return true;
+  }
+
+  // Dev/test only: 调整时钟（验证行动力恢复/冷却/赛季滚动）
+  if(DEV_ENDPOINTS&&req.method==="POST"&&route==="dev/set-time"){
+    const body=await readJson(req);
+    bossTimeOffsetMs=Number(body.offsetMs)||0;
+    sendJson(res,200,{ok:true,serverNow:bossNowMs(),seasonId:bossSeasonId()});
+    return true;
+  }
+
+  throw httpErr(404,"找不到这个接口");
+}
+
 // ---------- HTTP ----------
 const clientHtml=await readFile(path.join(__dirname,"public","index.html"),"utf8").catch(()=>null);
 const soloHtml=await readFile(path.join(__dirname,"public","solo.html"),"utf8").catch(()=>null);
 const accountHtml=await readFile(path.join(__dirname,"public","account.html"),"utf8").catch(()=>null);
 const stockHtml=await readFile(path.join(__dirname,"public","stock.html"),"utf8").catch(()=>null);
+const bossHtml=await readFile(path.join(__dirname,"public","boss.html"),"utf8").catch(()=>null);
 // ---------- 3D 比赛画面静态资源（public/race3d/，本地 vendor，无 CDN） ----------
 const STATIC_TYPES={".js":"text/javascript; charset=utf-8",".b64":"text/plain; charset=utf-8",".md":"text/markdown; charset=utf-8"};
 const staticCache=new Map();
@@ -1210,10 +1557,16 @@ const server=http.createServer(async(req,res)=>{
       res.writeHead(200,{"content-type":"text/html; charset=utf-8","cache-control":"no-store"});
       return res.end(stockHtml);
     }
+    if(req.method==="GET"&&(url.pathname==="/boss"||url.pathname==="/boss.html")){
+      if(!bossHtml)throw httpErr(500,"老板模拟器文件缺失");
+      res.writeHead(200,{"content-type":"text/html; charset=utf-8","cache-control":"no-store"});
+      return res.end(bossHtml);
+    }
     if(req.method==="GET"&&url.pathname.startsWith("/race3d/"))return serveRace3d(req,res,url.pathname,url.searchParams.has("v"));
     if(req.method==="GET"&&url.pathname==="/health")return sendJson(res,200,{ok:true,rooms:rooms.size});
     if(parts[0]!=="api")throw httpErr(404,"找不到这个页面");
     if(await handleStockApi(req,res,url,parts))return;
+    if(await handleBossApi(req,res,url,parts))return;
     if(await handleAccountApi(req,res,url,parts))return;
 
     if(req.method==="POST"&&parts.length===2&&parts[1]==="rooms"){

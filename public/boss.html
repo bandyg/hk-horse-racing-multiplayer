@@ -1,0 +1,327 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>老板模拟器 · KPI竞技场</title>
+<!-- boss-online-20261224 世界一个房·异步竞技·共用OTP账户 -->
+<style>
+*{box-sizing:border-box}body{margin:0;font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;background:#14161c;color:#eef0f6}
+.wrap{max-width:860px;margin:auto;padding:16px}h1{font-size:24px;margin:6px 0}.sub{color:#9aa3b5;font-size:13px;line-height:1.6}
+.card{background:#1e222d;border:1px solid #2c3242;border-radius:14px;padding:14px;margin:12px 0}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px}
+button{background:#2a3040;color:#eef0f6;border:1px solid #3a4258;border-radius:10px;padding:11px;cursor:pointer;font-size:14px;text-align:left}
+button:hover{border-color:#f5c542}button:disabled{opacity:.4;cursor:default}
+.primary{background:#f5c542;color:#191b20;font-weight:700;text-align:center}
+.bar{height:8px;background:#11141a;border-radius:99px;overflow:hidden}.bar i{display:block;height:100%;background:#f5c542}
+.bar.stress i{background:#ff6b6b}.row{display:flex;justify-content:space-between;gap:10px;align-items:center;flex-wrap:wrap}
+table{width:100%;border-collapse:collapse;font-size:14px}td,th{padding:7px 4px;border-bottom:1px solid #2c3242;text-align:left}
+.me{color:#f5c542;font-weight:700}.log{max-height:260px;overflow:auto;font-size:13px;line-height:1.7;color:#c7cdd9}
+.tag{font-size:11px;background:#333a4d;border-radius:99px;padding:2px 8px}.hidden{display:none}
+input{background:#11141a;color:#eef0f6;border:1px solid #3a4258;border-radius:8px;padding:10px;font-size:14px;width:100%;margin:4px 0}
+#msg{color:#f5c542;font-size:14px;min-height:20px}
+#inviteBox{word-break:break-all;background:#11141a;border:1px dashed #3a4258;border-radius:8px;padding:8px;margin-top:6px;font-size:13px}
+.tabs button{text-align:center;flex:1}.tabs{display:flex;gap:8px}
+.log .atk{color:#ff9d9d;cursor:pointer;text-decoration:underline}
+</style></head><body><div class="wrap">
+<h1>👔 老板模拟器 · KPI 竞技场</h1>
+<div class="sub">世界一个房，异步竞技：你是老板，只能锁定<b>一个王牌员工</b>鞭策他冲 KPI；也可以派他给其他老板使绊子、抢 KPI（对方离线也生效，上线能看到日志反击）。
+行动力上限 6 点，每 2 小时恢复 1 点；同一对手 4 小时内只能打一次；鞭策太狠王牌压力满 100 会崩，KPI 腰斩。
+总榜比王牌 KPI，赛季榜比本周 KPI 增量（周一重置）。与炒股日/沙田赛日共用账号。</div>
+<p id="msg"></p>
+
+<div class="card" id="authCard">
+  <div id="authBox">
+    <h3>登录进世界房竞技（游客可先在下面试玩）</h3>
+    <input id="email" type="email" placeholder="邮箱">
+    <div class="grid"><button id="btnOtp">发送验证码</button></div>
+    <input id="otp" inputmode="numeric" placeholder="6 位验证码">
+    <input id="nick" placeholder="昵称（新用户填，老用户可空）">
+    <div class="grid"><button id="btnLogin" class="primary">登录 / 注册</button></div>
+  </div>
+  <div id="userBox" class="hidden">
+    <div class="row"><b id="userName"></b><button id="btnLogout">退出登录</button></div>
+    <div class="sub" id="inviteInfo"></div>
+    <div id="inviteBox" class="hidden"></div>
+    <div class="grid" style="margin-top:8px"><button id="btnCopyInvite">复制邀请链接</button></div>
+  </div>
+</div>
+
+<div id="pick" class="card hidden"><h3>选你的王牌（选定后只能鞭策他一个）</h3><div class="grid" id="aces"></div>
+<p class="sub">游客试玩的 KPI 会折算起始加成（上限 +10）。</p></div>
+
+<div id="game" class="hidden">
+<div class="card"><div class="row"><b id="aceTitle"></b><span class="tag" id="apTag"></span><span class="tag" id="moneyTag"></span></div>
+<p id="aceInfo"></p>
+<div class="sub">王牌压力（满 100 崩溃，KPI 腰斩；每小时自然衰减 1）</div><div class="bar stress"><i id="stressBar"></i></div></div>
+
+<div class="card"><h3>行动（每次耗 1 点行动力）</h3><div class="grid">
+<button onclick="act('whip')">🔥 鞭策王牌<br><small>KPI 大涨，压力也大涨，公司赚钱</small></button>
+<button onclick="act('rest')">🧋 请奶茶安抚<br><small>压力 -30，KPI +3</small></button>
+<button onclick="act('guard')">🛡️ 给王牌上保护<br><small>24 小时内挡一次使绊子/抢夺</small></button>
+</div><p class="sub">对对手下手：先点下面排行榜里的对手，再选招。</p>
+<div class="grid">
+<button onclick="act('sabotage')">🕳️ 使绊子<br><small>目标 KPI -12~20，25% 被抓反扣</small></button>
+<button onclick="act('steal')">🏆 抢 KPI<br><small>偷目标 8~14 KPI 记到王牌头上</small></button>
+</div><p id="target" class="sub">当前目标：未选</p></div>
+
+<div class="card"><h3>📣 公司群 / 攻击日志（点红色名字反击）</h3><div class="log" id="log"></div></div>
+</div>
+
+<div class="card"><h3>🏅 排行榜（点对手设为目标）</h3>
+<div class="tabs"><button id="tabTotal" class="primary" onclick="setRank('total')">总榜 · 王牌KPI</button>
+<button id="tabSeason" onclick="setRank('season')">赛季榜 · 本周增量</button></div>
+<table id="board"></table></div>
+
+<div id="guestCard" class="card">
+<h3>🎮 游客试玩（AI 对手版，10 个工作日）</h3>
+<div id="gPick"><div class="grid" id="gAces"></div></div>
+<div id="gGame" class="hidden">
+<div class="row"><b id="gDay"></b><span class="tag" id="gAp"></span><span class="tag" id="gMoney"></span></div>
+<p id="gAceInfo"></p><div class="bar stress"><i id="gStressBar"></i></div>
+<div class="grid" style="margin-top:10px">
+<button onclick="gAct('whip')">🔥 鞭策王牌</button>
+<button onclick="gAct('rest')">🧋 请奶茶安抚</button>
+<button onclick="gAct('guard')">🛡️ 上保护</button>
+<button onclick="gAct('end')" class="primary">下班结算 →</button>
+<button onclick="gAct('sabotage')">🕳️ 使绊子</button>
+<button onclick="gAct('steal')">🏆 抢 KPI</button>
+</div><p id="gTarget" class="sub">当前目标：未选，点下面排行榜</p>
+<table id="gBoard"></table>
+<div class="log" id="gLog"></div>
+</div>
+<div id="gOver" class="hidden"></div>
+</div>
+<p class="sub">虚构竞技游戏，KPI 与公司现金均为虚拟数值。 <a href="/stock" style="color:#f5c542">去炒股日</a> · <a href="/" style="color:#f5c542">去沙田赛日</a></p>
+</div>
+<script>
+const $=id=>document.getElementById(id);
+const params=new URLSearchParams(location.search);
+const inviteFromLink=params.get("invite")||"";
+let token=localStorage.getItem("hk-account-token")||null;
+let me=null,myInvite=null,myNickname=null,rankType="total",target=null,boardRows=[];
+const ACE_POOL=[
+ {name:'阿强',trait:'摸鱼王',skill:7,grit:5,emoji:'🦥'},
+ {name:'小美',trait:'邀功精',skill:8,grit:6,emoji:'💄'},
+ {name:'老周',trait:'技术强脾气差',skill:10,grit:4,emoji:'🧑‍💻'},
+ {name:'阿杰',trait:'天天想离职',skill:8,grit:3,emoji:'🚪'},
+ {name:'小琳',trait:'老实肯干',skill:7,grit:9,emoji:'🌱'}];
+function msg(t){$("msg").textContent=t||""}
+function esc(s){return String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]))}
+async function api(p,body){
+  const headers={"content-type":"application/json"};
+  if(token)headers.authorization="Bearer "+token;
+  const r=await fetch(p,body?{method:"POST",headers,body:JSON.stringify(body)}:{headers});
+  const d=await r.json().catch(()=>({}));
+  if(!r.ok)throw new Error(d.error||"请求失败，请稍后再试");
+  return d;
+}
+function renderAuth(){
+  $("authBox").classList.toggle("hidden",Boolean(token));
+  $("userBox").classList.toggle("hidden",!token);
+  $("guestCard").classList.toggle("hidden",Boolean(token&&me));
+  if(token){
+    $("userName").textContent=myNickname?("老板："+myNickname):"已登录";
+    if(myInvite&&myInvite.code){
+      const link=location.origin+"/boss?invite="+myInvite.code;
+      $("inviteInfo").textContent=`已邀请 ${myInvite.count}/${myInvite.maxInvites} 位好友，每位双方各得 ¥${myInvite.bonusPerInvite.toLocaleString()} 公司现金（与炒股日同一邀请码）。把链接发给朋友：`;
+      $("inviteBox").classList.remove("hidden");$("inviteBox").textContent=link;
+    }
+  }
+  $("pick").classList.toggle("hidden",!(token&&!me));
+  $("game").classList.toggle("hidden",!me);
+}
+function renderPick(aces){
+  $("aces").innerHTML=(aces||ACE_POOL).map((a,i)=>
+   `<button onclick="initBoss(${i})">${a.emoji} <b>${esc(a.name)}</b> · ${esc(a.trait)}<br><small>能力 ${a.skill} / 抗压 ${a.grit}</small></button>`).join("");
+}
+function renderMe(){
+  if(!me)return;
+  const a=me.ace;
+  $("aceTitle").textContent=`你的王牌 ${a.emoji} ${a.name}（${a.trait}）`;
+  let apTxt=`行动力 ${me.ap}/${me.apMax}`;
+  if(me.nextApAt){const min=Math.max(1,Math.ceil((me.nextApAt-Date.now())/60000));apTxt+=` · 约${min}分钟后+1`;}
+  $("apTag").textContent=apTxt;
+  $("moneyTag").textContent=`公司现金 ¥${me.cash.toLocaleString()}`;
+  $("aceInfo").innerHTML=`KPI <b>${me.kpi}</b> · 压力 ${me.stress}${me.guard?" · 🛡️保护中":""} · 本周增量 ${me.season.gain>=0?"+":""}${me.season.gain} · 崩溃 ${me.breaks} 次 · 被攻击 ${me.attacksReceived} 次`;
+  $("stressBar").style.width=Math.min(100,me.stress)+"%";
+  $("target").textContent="当前目标："+(target?`${target.nickname} 的 ${target.aceName}（KPI ${target.kpi}）`:"未选，点排行榜里的对手");
+  $("log").innerHTML=(me.log||[]).map(l=>{
+    const t=new Date(l.at).toLocaleString("zh-CN",{month:"numeric",day:"numeric",hour:"2-digit",minute:"2-digit"});
+    const atk=l.from_id&&l.kind==="attacked";
+    return `<div>${esc(t)} ${atk?`<span class="atk" onclick="pickTargetById('${esc(l.from_id)}')">${esc(l.text)}</span>`:esc(l.text)}</div>`;
+  }).join("")||"<div>暂无日志</div>";
+}
+async function refreshMe(){
+  if(!token){renderAuth();return;}
+  try{
+    const d=await api("/api/boss/me");
+    myNickname=d.user.nickname;myInvite=d.invite;me=d.account;
+    if(!me)renderPick(d.aces);
+    renderAuth();renderMe();
+  }catch(e){
+    if(/登录/.test(e.message)){token=null;me=null;localStorage.removeItem("hk-account-token");renderAuth();}
+    msg(e.message);
+  }
+}
+async function initBoss(i){
+  try{
+    const guestKpi=GS&&GS.me?GS.me.ace.kpi:undefined;
+    const d=await api("/api/boss/init",{aceIndex:i,guestKpi});
+    me=d.account;msg("王牌锁定！开始鞭策他冲 KPI 吧。");
+    renderAuth();renderMe();renderRank();
+  }catch(e){msg(e.message)}
+}
+function pickTargetById(id){
+  const r=boardRows.find(x=>x.id===id);
+  if(r){target=r;renderMe();window.scrollTo({top:0,behavior:"smooth"});}
+  else msg("这个对手不在当前榜单里");
+}
+async function act(kind){
+  if(!me){msg("先登录并选王牌");return;}
+  if((kind==="sabotage"||kind==="steal")&&!target){msg("先点排行榜选一个对手当目标");return;}
+  try{
+    const d=await api("/api/boss/act",{kind,targetId:target?target.id:undefined});
+    me=d.account;msg(me.log&&me.log[0]?me.log[0].text:"已行动");
+    renderMe();renderRank();
+  }catch(e){msg(e.message);refreshMe();}
+}
+function setRank(t){rankType=t;
+  $("tabTotal").className=t==="total"?"primary":"";
+  $("tabSeason").className=t==="season"?"primary":"";
+  renderRank();}
+async function renderRank(){
+  try{
+    const d=await api("/api/boss/leaderboard?type="+rankType);
+    boardRows=d.leaderboard;
+    const head=rankType==="season"
+      ?"<tr><th>#</th><th>老板</th><th>王牌</th><th>KPI</th><th>本周增量</th><th>称号</th></tr>"
+      :"<tr><th>#</th><th>老板</th><th>王牌</th><th>KPI</th><th>压力</th><th>公司现金</th></tr>";
+    $("board").innerHTML=head+boardRows.map(r=>{
+      const mine=myNickname&&!r.ai&&r.nickname===myNickname;
+      const cells=rankType==="season"
+        ?`<td>${r.kpi}</td><td>${r.seasonGain>=0?"+":""}${r.seasonGain}</td><td>${esc(r.title||"")}</td>`
+        :`<td><b>${r.kpi}</b></td><td>${r.stress}${r.guard?" 🛡️":""}</td><td>¥${r.cash.toLocaleString()}</td>`;
+      return `<tr class="${mine?"me":""}" ${mine?"":`onclick="pickTargetById('${esc(r.id)}')" style="cursor:pointer"`}><td>${r.rank}</td><td>${esc(r.nickname)}${mine?"（你）":""}</td><td>${esc(r.aceEmoji)} ${esc(r.aceName)}</td>${cells}</tr>`;
+    }).join("");
+  }catch(e){msg(e.message)}
+}
+$("btnOtp").onclick=async()=>{
+  const email=$("email").value.trim();if(!email)return msg("先填邮箱");
+  try{const d=await api("/api/auth/request-otp",{email});msg(d.message||"验证码已发送到邮箱")}
+  catch(e){msg(e.message)}
+};
+$("btnLogin").onclick=async()=>{
+  const email=$("email").value.trim(),code=$("otp").value.trim(),nickname=$("nick").value.trim();
+  if(!email||!code)return msg("填邮箱和验证码");
+  try{
+    const d=await api("/api/auth/verify-otp",{email,code,nickname:nickname||undefined,
+      invite:inviteFromLink||undefined});
+    token=d.token;localStorage.setItem("hk-account-token",token);
+    msg("登录成功");await refreshMe();renderRank();
+  }catch(e){msg(e.message)}
+};
+$("btnLogout").onclick=async()=>{
+  try{await api("/api/auth/logout",{})}catch(e){}
+  token=null;me=null;myInvite=null;myNickname=null;target=null;
+  localStorage.removeItem("hk-account-token");renderAuth();msg("已退出，回到游客试玩");
+};
+$("btnCopyInvite").onclick=async()=>{
+  const link=$("inviteBox").textContent;if(!link)return;
+  try{await navigator.clipboard.writeText(link);msg("邀请链接已复制")}
+  catch(e){msg("复制失败，请长按链接手动复制")}
+};
+if(inviteFromLink)msg("🎁 你通过好友邀请来到 KPI 竞技场：注册后双方各得 ¥5,000 公司现金");
+
+// ---------- 游客试玩：AI 对手版（本地，规则同线上） ----------
+const RIVALS=['王总','李总','张总','刘总','陈总','杨总','赵总'];
+let GS=null;
+const rnd=(a,b)=>Math.round(a+Math.random()*(b-a));
+function gLog(t){const el=$("gLog");el.innerHTML=`<div>${esc(t)}</div>`+el.innerHTML;}
+function gRenderPick(){
+  $("gAces").innerHTML=ACE_POOL.map((a,i)=>
+   `<button onclick="gStart(${i})">${a.emoji} <b>${a.name}</b> · ${a.trait}<br><small>能力 ${a.skill} / 抗压 ${a.grit}</small></button>`).join("");
+}
+function gStart(i){
+  const ace={...ACE_POOL[i],kpi:20,stress:10,guard:false,broken:false};
+  GS={day:1,ap:3,money:0,target:null,me:{boss:'你',ace},
+    rivals:RIVALS.map((b,j)=>({boss:b,ace:{...ACE_POOL[j%5],name:ACE_POOL[j%5].name+(j>=5?'·分身':''),kpi:rnd(16,26),stress:rnd(5,25),guard:false,broken:false}}))};
+  $("gPick").classList.add("hidden");$("gGame").classList.remove("hidden");$("gOver").classList.add("hidden");
+  gLog(`你锁定王牌：${ace.emoji} ${ace.name}（${ace.trait}）。`);
+  gRender();
+}
+function gAll(){return [GS.me,...GS.rivals];}
+function gRender(){
+  const a=GS.me.ace;
+  $("gDay").textContent=`第 ${GS.day} / 10 个工作日`;
+  $("gAp").textContent=`行动力 ${GS.ap}`;
+  $("gMoney").textContent=`公司已赚 ¥${GS.money.toLocaleString()}`;
+  $("gAceInfo").innerHTML=`王牌 ${a.emoji} <b>${a.name}</b>（${a.trait}）· KPI <b>${a.kpi}</b> · 压力 ${a.stress}${a.guard?' · 🛡️保护中':''}`;
+  $("gStressBar").style.width=Math.min(100,a.stress)+"%";
+  $("gTarget").textContent='当前目标：'+(GS.target?`${GS.target.boss} 的 ${GS.target.ace.name}（KPI ${GS.target.ace.kpi}）`:'未选，点下面排行榜');
+  const rows=[...gAll()].sort((x,y)=>y.ace.kpi-x.ace.kpi);
+  $("gBoard").innerHTML='<tr><th>#</th><th>老板</th><th>王牌</th><th>KPI</th><th>压力</th></tr>'+
+   rows.map((p,i)=>`<tr class="${p===GS.me?'me':''}" ${p!==GS.me?`onclick="gPick('${p.boss}')" style="cursor:pointer"`:''}><td>${i+1}</td><td>${p.boss}${p===GS.me?'（你）':''}</td><td>${p.ace.emoji} ${p.ace.name}</td><td><b>${p.ace.kpi}</b></td><td>${p.ace.stress}${p.ace.guard?' 🛡️':''}</td></tr>`).join('');
+}
+function gPick(boss){GS.target=GS.rivals.find(r=>r.boss===boss);gRender();}
+function gBreak(p){
+  if(p.ace.stress>=100&&!p.ace.broken){p.ace.broken=true;p.ace.kpi=Math.floor(p.ace.kpi/2);p.ace.stress=55;
+    gLog(`💥 ${p.boss} 的 ${p.ace.name} 被鞭策崩了，KPI 腰斩到 ${p.ace.kpi}！`);}
+}
+function gAttack(from,to,kind){
+  if(to.ace.guard){to.ace.guard=false;gLog(`🛡️ ${from.boss} 想对 ${to.boss} 的 ${to.ace.name} 下手，被保护挡下了。`);return;}
+  if(kind==='sabotage'){
+    if(Math.random()<0.25){const loss=rnd(6,12);from.ace.kpi=Math.max(0,from.ace.kpi-loss);
+      gLog(`🚨 ${from.boss} 使绊子被抓包，自己的王牌反扣 ${loss} KPI。`);return;}
+    const loss=rnd(12,20);to.ace.kpi=Math.max(0,to.ace.kpi-loss);to.ace.stress+=8;
+    gLog(`🕳️ ${from.boss} 派王牌给 ${to.boss} 的 ${to.ace.name} 使绊子，对方 KPI -${loss}。`);
+  }else{
+    const gain=Math.min(to.ace.kpi,rnd(8,14));to.ace.kpi-=gain;from.ace.kpi+=gain;
+    gLog(`🏆 ${from.boss} 把 ${to.boss} 的 ${gain} 点 KPI 抢到了自己王牌头上。`);
+  }
+}
+function gAct(kind){
+  if(!GS||GS.day>10)return;
+  if(kind!=='end'&&GS.ap<=0){gLog('行动力用完了，点「下班结算」。');return;}
+  const a=GS.me.ace;
+  if(kind==='whip'){const g=rnd(16,26)+a.skill;a.kpi+=g;a.stress+=Math.max(8,24-a.grit*2);GS.ap--;
+    gLog(`🔥 你鞭策 ${a.name}：KPI +${g}，压力升到 ${a.stress}。`);gBreak(GS.me);}
+  else if(kind==='rest'){a.stress=Math.max(0,a.stress-30);a.kpi+=3;GS.ap--;gLog(`🧋 你请 ${a.name} 喝奶茶，压力降到 ${a.stress}。`);}
+  else if(kind==='guard'){a.guard=true;GS.ap--;gLog(`🛡️ 你给 ${a.name} 上了保护。`);}
+  else if(kind==='sabotage'||kind==='steal'){
+    if(!GS.target){gLog('先点排行榜选一个对手当目标。');return;}
+    GS.ap--;gAttack(GS.me,GS.target,kind);gBreak(GS.target);}
+  else if(kind==='end'){gEndDay();return;}
+  gRender();
+}
+function gAiTurn(p){
+  for(let i=0;i<3;i++){
+    const a=p.ace,leader=[...gAll()].sort((x,y)=>y.ace.kpi-x.ace.kpi)[0],r=Math.random();
+    if(a.stress>72){a.stress=Math.max(0,a.stress-30);a.kpi+=3;}
+    else if(r<0.55){a.kpi+=rnd(9,16)+a.skill;a.stress+=Math.max(8,24-a.grit*2);gBreak(p);}
+    else if(r<0.75&&leader!==p){gAttack(p,leader,Math.random()<0.5?'sabotage':'steal');gBreak(leader);}
+    else if(r<0.88){a.guard=true;}
+    else{a.kpi+=rnd(9,16)+a.skill;a.stress+=Math.max(8,24-a.grit*2);gBreak(p);}
+  }
+}
+function gEndDay(){
+  const earn=GS.me.ace.kpi*rnd(80,140);GS.money+=earn;
+  gLog(`🌙 第 ${GS.day} 天下班：王牌帮公司赚了 ¥${earn.toLocaleString()}。其他老板开始行动…`);
+  GS.rivals.forEach(gAiTurn);
+  gAll().forEach(p=>{p.ace.stress=Math.max(0,p.ace.stress-6);p.ace.broken=false;});
+  GS.day++;GS.ap=3;GS.target=null;
+  if(GS.day>10){gFinish();return;}
+  gLog(`☀️ 第 ${GS.day} 天开始。`);gRender();
+}
+function gFinish(){
+  $("gGame").classList.add("hidden");
+  const rows=[...gAll()].sort((x,y)=>y.ace.kpi-x.ace.kpi);
+  const rank=rows.indexOf(GS.me)+1;
+  const title=rank===1?'🏆 KPI 之王':rank<=3?'🥈 卷王本王':rank>=7?'🐟 摸鱼老板':'📊 中规中矩的老板';
+  const el=$("gOver");el.classList.remove("hidden");
+  el.innerHTML=`<h3>试玩结算：第 ${rank} 名 · ${title}</h3>
+  <p>王牌 ${esc(GS.me.ace.name)} 最终 KPI ${GS.me.ace.kpi}。登录后进世界房和真人老板竞技，试玩 KPI 还能折算起始加成。</p>
+  <table>${rows.map((p,i)=>`<tr class="${p===GS.me?'me':''}"><td>${i+1}</td><td>${esc(p.boss)}</td><td>${esc(p.ace.name)}</td><td>${p.ace.kpi}</td></tr>`).join('')}</table>
+  <p><button class="primary" onclick="location.reload()">再来一局试玩</button></p>`;
+}
+gRenderPick();
+renderAuth();refreshMe();renderRank();
+setInterval(()=>{renderRank();if(token)refreshMe();},20000);
+window.__boss={state:()=>({me,token:Boolean(token),boardRows,guest:GS})};
+</script></body></html>
